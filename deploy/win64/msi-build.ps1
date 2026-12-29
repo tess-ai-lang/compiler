@@ -1,17 +1,14 @@
-# Build a Windows x64 MSI package for the Tess compiler toolchain.
+# Build a Windows x64 MSI package for the Tess compiler toolchain from
+# prebuilt binaries. No compiler is invoked here: run bin-build.ps1 first to
+# populate deploy/win64/output/bin.
 #
-# The package bundles both compilers built separately:
-#   - tessrc: the Rust reference compiler (cargo build --release)
-#   - tessc:  the self-hosted compiler (compiled with the `tessc` command via
-#             `tessc build --emit-obj --no-link`; the COFF object is linked by
-#             tessrc-link together with a tessrc-res resource object and the
-#             runtime archive, because `tessc build` has no --link-object and
-#             rejects --link-arg)
-# along with the files they need at run time: tessrc-link, tessrc-res, tessrc-objdump,
-# the runtime source tree, and the prebuilt Windows runtime archive (tessrt.lib).
-# Every file placed in deploy/win64/tools (tools, DLLs, and any other files) is
-# packaged unconditionally and installs into the same directory as tessc.exe
-# (the INSTALLDIR root).
+# Inputs bundled into the package:
+#   - deploy/win64/output/bin (or -BinDir): every file (the three sets built by
+#     bin-build.ps1: tessrc*, tessrcc*, tessc* and their companion tools)
+#   - deploy/win64/tools (or -ToolsDir): every file, packaged unconditionally
+#     and installed into the same directory as tessc.exe (INSTALLDIR root)
+#   - the repository runtime source tree and prebuilt Windows runtime archive
+#     (tessrt.lib), plus README.md, README.zh-CN.md and LICENSE
 #
 # The MSI is authored with Windows built-in tools only: makecab.exe creates the
 # cabinet and the WindowsInstaller COM database API creates the package. No
@@ -33,22 +30,18 @@
 #   Progress -> Finish. When the product is already installed, the wizard
 #   offers Repair and Remove. Silent install (msiexec /qn) is unchanged.
 #
-# Output: deploy/win64/output/tess-<version>-x64.msi
+# Output: deploy/win64/output/msi/tess-<version>-x64.msi
 # The version is read from tessrc/Cargo.toml (single source of truth).
 [CmdletBinding()]
 param(
-    # Cargo profile to build/consume (Release by default).
-    [ValidateSet('Release', 'Debug')]
-    [string]$Configuration = 'Release',
-
-    # Output MSI path. Defaults to deploy/win64/output/tess-<version>-x64.msi.
+    # Output MSI path. Defaults to deploy/win64/output/msi/tess-<version>-x64.msi.
     [string]$Output,
 
-    # Skip the cargo/tessc build and package existing build artifacts.
-    [switch]$SkipBuild,
+    # Directory with prebuilt binaries. Defaults to deploy/win64/output/bin.
+    [string]$BinDir,
 
-    # tessc command (name or path) used to compile the tessc project.
-    [string]$Tessc = 'tessc',
+    # Directory with extra tools/DLLs. Defaults to deploy/win64/tools.
+    [string]$ToolsDir,
 
     # Keep the staging directory (deploy/win64/packages/staging) after the build.
     [switch]$KeepStaging,
@@ -58,41 +51,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-
 function Stop-With([int]$Code, [string]$Message) {
     [Console]::Error.WriteLine($Message)
     exit $Code
-}
-
-# Mirror tessc::extern_imports_from_program: collect top-level
-# `extern ["library"] fn name(...)` declarations from the tessc module graph
-# and turn them into tessrc-link --allow-import / --allow-import-from arguments.
-# Symbols are reduced to the last `::` segment like lower::extern_symbol_name.
-function Get-ExternImportArgs([string]$srcDir) {
-    $seen = @{}
-    $result = New-Object System.Collections.Generic.List[string]
-    $pattern = '(?m)^[ \t]*(?:pub[ \t]+)?extern[ \t]+(?:"(?<lib>[^"]+)"[ \t]+)?fn[ \t]+(?<name>[A-Za-z_][A-Za-z0-9_:]*)'
-    $files = Get-ChildItem -LiteralPath $srcDir -Filter '*.tess' -File | Sort-Object Name
-    foreach ($file in $files) {
-        $text = [IO.File]::ReadAllText($file.FullName)
-        foreach ($m in [regex]::Matches($text, $pattern)) {
-            $lib = $m.Groups['lib'].Value
-            $name = $m.Groups['name'].Value
-            $idx = $name.LastIndexOf('::')
-            if ($idx -ge 0) { $name = $name.Substring($idx + 2) }
-            $key = $lib + ':' + $name
-            if ($seen.ContainsKey($key)) { continue }
-            $seen[$key] = $true
-            if ($lib.Length -gt 0) {
-                $result.Add('--allow-import-from')
-                $result.Add($lib + ':' + $name)
-            } else {
-                $result.Add('--allow-import')
-                $result.Add($name)
-            }
-        }
-    }
-    return $result.ToArray()
 }
 
 $here = $PSScriptRoot
@@ -128,40 +89,49 @@ if (-not (Test-Path -LiteralPath $makecab -PathType Leaf)) {
     Stop-With 2 "makecab.exe not found at $makecab"
 }
 
-$profileLower = $Configuration.ToLowerInvariant()
-$targetDir = Join-Path $root ("tessrc/target/$profileLower")
-$tessrcExe = Join-Path $targetDir 'tessrc.exe'
-$tessLinkExe = Join-Path $targetDir 'tessrc-link.exe'
-$tessResExe = Join-Path $targetDir 'tessrc-res.exe'
-$tessObjdumpExe = Join-Path $targetDir 'tessrc-objdump.exe'
-$tesscExe = Join-Path $root 'tessc/build/tessc.exe'
-$tesscLinkExe = Join-Path $root 'tessc/build/tessc-link.exe'
-$tesscResExe = Join-Path $root 'tessc/build/tessc-res.exe'
-$tesscObjdumpExe = Join-Path $root 'tessc/build/tessc-objdump.exe'
+if (-not $BinDir) {
+    $BinDir = Join-Path $here 'output/bin'
+}
+if (-not $ToolsDir) {
+    $ToolsDir = Join-Path $here 'tools'
+}
+$binDir = [IO.Path]::GetFullPath($BinDir)
+$toolsDir = [IO.Path]::GetFullPath($ToolsDir)
+
+# Built-in binaries expected in the bin directory (all three sets produced by
+# bin-build.ps1: tessrc*, tessrcc*, tessc*).
+$requiredBins = @(
+    'tessrc.exe', 'tessrc-link.exe', 'tessrc-res.exe', 'tessrc-objdump.exe',
+    'tessrcc.exe', 'tessrcc-link.exe', 'tessrcc-res.exe', 'tessrcc-objdump.exe',
+    'tessc.exe', 'tessc-link.exe', 'tessc-res.exe', 'tessc-objdump.exe'
+)
+$binNames = @{}
+if (-not (Test-Path -LiteralPath $binDir -PathType Container)) {
+    Stop-With 2 "bin directory not found: $binDir (run bin-build.ps1 first)"
+}
+foreach ($name in $requiredBins) {
+    $path = Join-Path $binDir $name
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        Stop-With 2 "build artifact not found: $path (run bin-build.ps1 first)"
+    }
+    $binNames[$name.ToLowerInvariant()] = $true
+}
+$binFiles = @(Get-ChildItem -LiteralPath $binDir -File | Sort-Object Name)
 
 # Every file in the tools directory is bundled alongside tessc.exe,
 # unconditionally (no extension filter); the tools directory is optional.
-$toolsDir = Join-Path $here 'tools'
 $toolFiles = @()
 $toolNames = @{}
 if (Test-Path -LiteralPath $toolsDir -PathType Container) {
-    $reservedNames = @{
-        'tessrc.exe' = $true
-        'tessc.exe' = $true
-        'tessrc-link.exe' = $true
-        'tessrc-res.exe' = $true
-        'tessrc-objdump.exe' = $true
-        'tessc-link.exe' = $true
-        'tessc-res.exe' = $true
-        'tessc-objdump.exe' = $true
-        'readme.md' = $true
-        'readme.zh-cn.md' = $true
-        'license' = $true
-    }
+    $reservedNames = @{}
+    foreach ($name in $requiredBins) { $reservedNames[$name.ToLowerInvariant()] = $true }
+    $reservedNames['readme.md'] = $true
+    $reservedNames['readme.zh-cn.md'] = $true
+    $reservedNames['license'] = $true
     $toolEntries = Get-ChildItem -LiteralPath $toolsDir -File |
         Sort-Object Name
     foreach ($tool in $toolEntries) {
-        if ($reservedNames.ContainsKey($tool.Name.ToLowerInvariant())) {
+        if ($reservedNames.ContainsKey($tool.Name.ToLowerInvariant()) -or $binNames.ContainsKey($tool.Name.ToLowerInvariant())) {
             Stop-With 2 ("tool $($tool.Name) in $toolsDir conflicts with a built-in package file")
         }
         $toolFiles += $tool
@@ -171,123 +141,6 @@ if (Test-Path -LiteralPath $toolsDir -PathType Container) {
 
 $runtimeDir = Join-Path $root 'runtime'
 $runtimeArchive = Join-Path $runtimeDir 'prebuilt/x86_64-pc-windows-msvc/tessrt.lib'
-
-# An installed Tess MSI sets TESS_RUNTIME_DIR / TESS_RUNTIME_ARCHIVE /
-# TESS_LINK process-wide. Pin them to this repository's runtime and freshly
-# built tools so the self-hosted tessc build never links an older installed
-# runtime archive.
-$env:TESS_RUNTIME_DIR = $runtimeDir
-$env:TESS_RUNTIME_ARCHIVE = $runtimeArchive
-$env:TESS_LINK = $tessLinkExe
-
-if (-not $SkipBuild) {
-    $cargo = Get-Command cargo -ErrorAction SilentlyContinue
-    if ($null -eq $cargo) {
-        Stop-With 2 'cargo not found on PATH'
-    }
-
-    Write-Host '==> building tessrc (release)'
-    & cargo build --manifest-path (Join-Path $root 'tessrc/Cargo.toml') --release --locked `
-        --bin tessrc --bin tessrc-link --bin tessrc-res --bin tessrc-objdump
-    if ($LASTEXITCODE -ne 0) {
-        Stop-With $LASTEXITCODE "cargo build failed (exit $LASTEXITCODE)"
-    }
-
-    foreach ($bin in @($tessrcExe, $tessLinkExe, $tessResExe, $tessObjdumpExe)) {
-        if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) {
-            Stop-With 2 "build did not produce $bin"
-        }
-    }
-
-    $tesscCmd = Get-Command $Tessc -ErrorAction SilentlyContinue
-    if ($null -eq $tesscCmd) {
-        Stop-With 2 "tessc command not found: $Tessc"
-    }
-    $tesscCommand = $tesscCmd.Path
-    if ([string]::Equals([IO.Path]::GetFullPath($tesscCommand), [IO.Path]::GetFullPath($tesscExe), [StringComparison]::OrdinalIgnoreCase)) {
-        Stop-With 2 "tessc command ($tesscCommand) must not be the build output $tesscExe"
-    }
-
-    $tesscDir = Join-Path $root 'tessc'
-    $tesscBuildDir = Join-Path $tesscDir 'build'
-    $tesscEntry = Join-Path $tesscDir 'src/90_main.tess'
-    $tesscObj = Join-Path $tesscBuildDir 'tessc.obj'
-    $tesscResObj = Join-Path $tesscBuildDir 'tessc-res.obj'
-    $tesscRc = Join-Path $tesscDir 'resources/tess.rc'
-    $tessIcon = Join-Path $root 'design/icon/tess.ico'
-    if (-not (Test-Path -LiteralPath $tesscRc -PathType Leaf)) {
-        Stop-With 2 "resource script not found: $tesscRc"
-    }
-    if (-not (Test-Path -LiteralPath $tessIcon -PathType Leaf)) {
-        Stop-With 2 "icon not found: $tessIcon"
-    }
-    New-Item -ItemType Directory -Force -Path $tesscBuildDir | Out-Null
-
-    Write-Host "==> building tessc (self-hosted, with tessc command $tesscCommand; tessc $version)"
-    Push-Location -LiteralPath $tesscDir
-    try {
-        # tessrc-res resolves the ICON path against the current directory, so run
-        # from tessc/ where ../design/icon/tess.ico resolves.
-        & $tessResExe -o $tesscResObj 'resources/tess.rc'
-        if ($LASTEXITCODE -ne 0) {
-            Stop-With $LASTEXITCODE "tessrc-res failed (exit $LASTEXITCODE)"
-        }
-    } finally {
-        Pop-Location
-    }
-    if (-not (Test-Path -LiteralPath $tesscResObj -PathType Leaf)) {
-        Stop-With 2 "resource compilation produced no output: $tesscResObj"
-    }
-
-    & $tesscCommand build --emit-obj --no-link -o $tesscExe $tesscEntry
-    if ($LASTEXITCODE -ne 0) {
-        Stop-With $LASTEXITCODE "tessc build failed (exit $LASTEXITCODE)"
-    }
-    if (-not (Test-Path -LiteralPath $tesscObj -PathType Leaf)) {
-        Stop-With 2 "tessc build produced no object: $tesscObj"
-    }
-
-    $allowImportArgs = @(Get-ExternImportArgs (Join-Path $tesscDir 'src'))
-    $linkArgs = @('-o', $tesscExe, '--target', 'x86_64-pc-windows-msvc') + $allowImportArgs +
-        @($tesscObj, $tesscResObj, $runtimeArchive)
-    & $tessLinkExe @linkArgs
-    if ($LASTEXITCODE -ne 0) {
-        Stop-With $LASTEXITCODE "tessrc-link failed (exit $LASTEXITCODE)"
-    }
-    if (Test-Path -LiteralPath $tesscObj -PathType Leaf) {
-        Remove-Item -LiteralPath $tesscObj -Force
-    }
-
-    if (-not (Test-Path -LiteralPath $tesscExe -PathType Leaf)) {
-        Stop-With 2 "build did not produce $tesscExe"
-    }
-
-    Write-Host '==> self-checking tessc (no diagnostics)'
-    & $tesscExe --diag-digest (Join-Path $root 'tessc/src/90_main.tess')
-    if ($LASTEXITCODE -ne 0) {
-        Stop-With 2 "tessc self-check failed (exit $LASTEXITCODE)"
-    }
-    Write-Host 'self-check: no diagnostics'
-
-    Write-Host '==> building Tess language implementations of the companion tools'
-    foreach ($tool in @(
-        @('tessc-objdump', 'src/91_objdump.tess'),
-        @('tessc-link', 'src/92_link.tess'),
-        @('tessc-res', 'src/93_res.tess')
-    )) {
-        $toolOut = Join-Path $root ("tessc/build/" + $tool[0] + ".exe")
-        & $tesscExe build -o $toolOut (Join-Path $root $tool[1])
-        if ($LASTEXITCODE -ne 0) {
-            Stop-With $LASTEXITCODE "tessc build of $($tool[0]) failed (exit $LASTEXITCODE)"
-        }
-    }
-}
-
-foreach ($bin in @($tessrcExe, $tessLinkExe, $tessResExe, $tessObjdumpExe, $tesscExe, $tesscLinkExe, $tesscResExe, $tesscObjdumpExe)) {
-    if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) {
-        Stop-With 2 "build artifact not found: $bin"
-    }
-}
 if (-not (Test-Path -LiteralPath $runtimeArchive -PathType Leaf)) {
     Stop-With 2 "runtime archive not found: $runtimeArchive"
 }
@@ -295,7 +148,7 @@ if (-not (Test-Path -LiteralPath $runtimeArchive -PathType Leaf)) {
 $packagesDir = Join-Path $here 'packages'
 $staging = Join-Path $packagesDir 'staging'
 $filesRoot = Join-Path $staging 'files'
-$outputDir = Join-Path $here 'output'
+$outputDir = Join-Path $here 'output/msi'
 if (-not $Output) {
     $Output = Join-Path $outputDir "tess-$version-x64.msi"
 }
@@ -365,14 +218,9 @@ try {
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
     Write-Host '==> staging package files'
-    Copy-Item -LiteralPath $tessrcExe -Destination (Join-Path $filesRoot 'tessrc.exe')
-    Copy-Item -LiteralPath $tesscExe -Destination (Join-Path $filesRoot 'tessc.exe')
-    Copy-Item -LiteralPath $tessLinkExe -Destination (Join-Path $filesRoot 'tessrc-link.exe')
-    Copy-Item -LiteralPath $tessResExe -Destination (Join-Path $filesRoot 'tessrc-res.exe')
-    Copy-Item -LiteralPath $tessObjdumpExe -Destination (Join-Path $filesRoot 'tessrc-objdump.exe')
-    Copy-Item -LiteralPath $tesscLinkExe -Destination (Join-Path $filesRoot 'tessc-link.exe')
-    Copy-Item -LiteralPath $tesscResExe -Destination (Join-Path $filesRoot 'tessc-res.exe')
-    Copy-Item -LiteralPath $tesscObjdumpExe -Destination (Join-Path $filesRoot 'tessc-objdump.exe')
+    foreach ($bin in $binFiles) {
+        Copy-Item -LiteralPath $bin.FullName -Destination (Join-Path $filesRoot $bin.Name)
+    }
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination (Join-Path $filesRoot 'README.md')
     Copy-Item -LiteralPath (Join-Path $root 'README.zh-CN.md') -Destination (Join-Path $filesRoot 'README.zh-CN.md')
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $filesRoot 'LICENSE')
@@ -452,7 +300,7 @@ try {
 
         $compName = $null
         if ($dirKey -eq 'INSTALLDIR') {
-            if ($leaf -match '^(tessrc|tessc|tessrc-link|tessrc-res|tessrc-objdump|tessc-link|tessc-res|tessc-objdump)\.exe$' -or $toolNames.ContainsKey($leaf)) {
+            if ($binNames.ContainsKey($leaf.ToLowerInvariant()) -or $toolNames.ContainsKey($leaf)) {
                 $compName = 'CompBin'
             } elseif ($leaf -in @('README.md', 'README.zh-CN.md', 'LICENSE')) {
                 $compName = 'CompDocs'
@@ -637,7 +485,7 @@ try {
     Add-MsiRow 'Media' @('DiskId', 'LastSequence', 'DiskPrompt', 'Cabinet', 'VolumeLabel', 'Source') @(1, $files.Count, 'Tess Language Compiler', '#disk1.cab', $null, $null)
 
     # Feature tables
-    Add-MsiRow 'Feature' @('Feature', 'Feature_Parent', 'Title', 'Description', 'Display', 'Level', 'Directory_', 'Attributes') @('Main', $null, 'Tess Language Compiler', 'Tess compiler toolchain (tessrc, tessc, tessrc-link, tessrc-res, tessrc-objdump, tessc-link, tessc-res, tessc-objdump, extra tools, runtime)', 1, 1, 'INSTALLDIR', 0)
+    Add-MsiRow 'Feature' @('Feature', 'Feature_Parent', 'Title', 'Description', 'Display', 'Level', 'Directory_', 'Attributes') @('Main', $null, 'Tess Language Compiler', 'Tess compiler toolchain (tessrc, tessrcc, tessc and companion tools, extra tools, runtime)', 1, 1, 'INSTALLDIR', 0)
     foreach ($compName in $componentDefs.Keys) {
         Add-MsiRow 'FeatureComponents' @('Feature_', 'Component_') @('Main', $compName)
     }
@@ -993,7 +841,7 @@ public static string Write(string path, string title, string subject, string aut
     }
     $summaryError = ''
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
-        $summaryError = [TessMsi.SummaryInfo]::Write($tmpMsi, 'Tess Language Compiler', 'Tess AI programming language compiler toolchain', $Manufacturer, 'x64;1033', $packageCode, 500, 2, "Tess deploy/win64/build-msi.ps1 $version")
+        $summaryError = [TessMsi.SummaryInfo]::Write($tmpMsi, 'Tess Language Compiler', 'Tess AI programming language compiler toolchain', $Manufacturer, 'x64;1033', $packageCode, 500, 2, "Tess deploy/win64/msi-build.ps1 $version")
         if (-not $summaryError) { break }
         if ($summaryError -notmatch '^open:1620$') { break }
         Start-Sleep -Milliseconds 250
