@@ -1,16 +1,23 @@
-// Tess runtime — core memory allocator (v0.5 M21B).
+// Tess runtime — core memory allocator (v0.5 M21B, v0.6.25 slab fast path).
 //
 // This module is compiled by `tessrc build-runtime`, not by the normal
 // `tessrc build` path. The `__tess_rt_*` declarations at the top are
 // compiler-injected externs: their empty bodies are skipped by the checker and
 // their calls are mapped to the platform shim symbols in
-// `runtime/platform/linux/shim.s`.
+// `runtime/platform/linux/shim.s` / `runtime/platform/windows/shim.s`.
 //
-// M21B scope: an mmap-backed first-fit allocator. Free blocks live in an
-// address-sorted free list, allocations split oversized blocks, and freeing
-// coalesces with adjacent free blocks. Small allocations grow the heap through
+// The bootstrap compiler performs millions of tiny allocations (8-byte enum
+// objects, 16-byte array shells, 24-byte string headers), so small requests
+// are served from segregated 4 KiB slab pages with no per-block header. Sizes
+// come from ten classes (8..256 bytes) and a freed slot's first word stores
+// the next free slot. Pointer-to-page alignment identifies slab blocks; the
+// page header carries a magic word plus the class index.
+//
+// Requests above 256 bytes use the M21B mmap-backed first-fit allocator: free
+// blocks live in an address-sorted free list, allocations split oversized
+// blocks and freeing coalesces neighbours. Small heap requests grow through
 // 64 KiB anonymous mappings; requests above 64 KiB get a dedicated mapping
-// that is returned to the OS on free. There is no thread safety yet.
+// returned to the OS on free. There is no thread safety yet.
 // The exported `tess_alloc`/`tess_free` symbols match the runtime ABI consumed
 // by generated code and the C consumers.
 
@@ -46,6 +53,128 @@ fn rt_store(address: Int, value: Int) -> Unit {
         store_i64(address, value);
     };
     return;
+}
+
+/// Slab page magic plus class index in the low bits. The state block keeps
+/// one free-list head per class at `state + 8 + idx * 8`.
+fn rt_slab_magic() -> Int {
+    return 0x51AB000000000000;
+}
+
+/// Payload bytes for slab class `idx` (0..19); -1 for an invalid index.
+fn rt_slab_size(idx: Int) -> Int {
+    if (idx == 0) { return 8; }
+    if (idx == 1) { return 16; }
+    if (idx == 2) { return 24; }
+    if (idx == 3) { return 32; }
+    if (idx == 4) { return 48; }
+    if (idx == 5) { return 64; }
+    if (idx == 6) { return 96; }
+    if (idx == 7) { return 128; }
+    if (idx == 8) { return 192; }
+    if (idx == 9) { return 256; }
+    if (idx == 10) { return 384; }
+    if (idx == 11) { return 512; }
+    if (idx == 12) { return 768; }
+    if (idx == 13) { return 1024; }
+    if (idx == 14) { return 1536; }
+    if (idx == 15) { return 2048; }
+    if (idx == 16) { return 3072; }
+    if (idx == 17) { return 4096; }
+    if (idx == 18) { return 6144; }
+    if (idx == 19) { return 8192; }
+    return -1;
+}
+
+/// Smallest slab class that fits `size`, or -1 when it needs the general heap.
+fn rt_slab_index(size: Int) -> Int {
+    if (size <= 8) { return 0; }
+    if (size <= 16) { return 1; }
+    if (size <= 24) { return 2; }
+    if (size <= 32) { return 3; }
+    if (size <= 48) { return 4; }
+    if (size <= 64) { return 5; }
+    if (size <= 96) { return 6; }
+    if (size <= 128) { return 7; }
+    if (size <= 192) { return 8; }
+    if (size <= 256) { return 9; }
+    if (size <= 384) { return 10; }
+    if (size <= 512) { return 11; }
+    if (size <= 768) { return 12; }
+    if (size <= 1024) { return 13; }
+    if (size <= 1536) { return 14; }
+    if (size <= 2048) { return 15; }
+    if (size <= 3072) { return 16; }
+    if (size <= 4096) { return 17; }
+    if (size <= 6144) { return 18; }
+    if (size <= 8192) { return 19; }
+    return -1;
+}
+
+/// State layout: 0 general free-list head, 8..168 class free-list heads
+/// (20 classes), 176..336 class current bump pages, 336 pooled 64 KiB pages.
+/// Each 64 KiB slab page header: +0 magic+class, +8 bump pointer, +16 end.
+fn rt_slab_new_page(idx: Int) -> Int {
+    let state: Int = __tess_rt_state();
+    let pool_addr: Int = state + 336;
+    var page: Int = rt_load(pool_addr);
+    if (page == 0) {
+        let raw: Int = __tess_rt_mmap(1114112);
+        if (raw <= 0) {
+            return 0;
+        }
+        var base: Int = raw;
+        let rem: Int = base % 65536;
+        if (rem != 0) {
+            base = base + (65536 - rem);
+        }
+        var p: Int = base + 65536;
+        let last: Int = base + 1048576 - 65536;
+        while (p < last) {
+            rt_store(p, p + 65536);
+            p = p + 65536;
+        }
+        rt_store(last, 0);
+        rt_store(pool_addr, base + 65536);
+        page = base;
+    } else {
+        rt_store(pool_addr, rt_load(page));
+    }
+    rt_store(page, rt_slab_magic() + idx);
+    rt_store(page + 8, page + 64);
+    rt_store(page + 16, page + 65536);
+    return page;
+}
+
+fn rt_slab_alloc(idx: Int) -> Int {
+    let state: Int = __tess_rt_state();
+    let head_addr: Int = state + 8 + idx * 8;
+    let head: Int = rt_load(head_addr);
+    if (head != 0) {
+        rt_store(head_addr, rt_load(head));
+        return head;
+    }
+    let page_addr: Int = state + 176 + idx * 8;
+    var page: Int = rt_load(page_addr);
+    let size: Int = rt_slab_size(idx);
+    if (page == 0) {
+        page = rt_slab_new_page(idx);
+        if (page == 0) {
+            return 0;
+        }
+        rt_store(page_addr, page);
+    }
+    var bump: Int = rt_load(page + 8);
+    if (bump + size > rt_load(page + 16)) {
+        page = rt_slab_new_page(idx);
+        if (page == 0) {
+            return 0;
+        }
+        rt_store(page_addr, page);
+        bump = page + 64;
+    }
+    rt_store(page + 8, bump + size);
+    return bump;
 }
 
 /// Header word 0 stores `size | flags`; sizes are 16-byte multiples.
@@ -96,6 +225,10 @@ fn rt_insert_free(block: Int) -> Unit {
 pub fn tess_alloc(size: Int) -> Int {
     if (size <= 0) {
         return 0;
+    }
+    let slab: Int = rt_slab_index(size);
+    if (slab >= 0) {
+        return rt_slab_alloc(slab);
     }
     let need: Int = rt_align16(size) + 16;
     let state: Int = __tess_rt_state();
@@ -148,6 +281,18 @@ pub fn tess_alloc(size: Int) -> Int {
 /// Return a block to the free list. `pointer == 0` is a no-op.
 pub fn tess_free(pointer: Int) -> Unit {
     if (pointer == 0) {
+        return;
+    }
+    // Slab blocks are identified by the magic word at their 64 KiB page base.
+    let page: Int = pointer - (pointer % 65536);
+    let header: Int = rt_load(page);
+    let magic: Int = 0x51AB000000000000;
+    if (header >= magic && header < magic + 64) {
+        let idx: Int = header - magic;
+        let state: Int = __tess_rt_state();
+        let head_addr: Int = state + 8 + idx * 8;
+        rt_store(pointer, rt_load(head_addr));
+        rt_store(head_addr, pointer);
         return;
     }
     let block: Int = pointer - 16;

@@ -24,20 +24,18 @@ fn __tess_array_buf_new(length: Int, elem_size: Int, is_string: Int) -> Int {
 }
 
 fn rt_str_alloc(length: Int) -> Int {
-    let header: Int = __tess_alloc(24);
+    // Header and byte payload live in one allocation (v0.6.25): the data
+    // pointer is `header + 24`, so a string costs one allocator block instead
+    // of two and releases with a single free.
+    let header: Int = __tess_alloc(24 + length + 1);
     if (header == 0) {
-        return 0;
-    }
-    let bytes: Int = __tess_alloc(length + 1);
-    if (bytes == 0) {
-        __tess_free(header);
         return 0;
     }
     unsafe {
         store_i64(header, 1);
         store_i64(header + 8, length);
-        store_i64(header + 16, bytes);
-        store_u8(bytes + length, 0);
+        store_i64(header + 16, header + 24);
+        store_u8(header + 24 + length, 0);
     };
     return header;
 }
@@ -128,7 +126,6 @@ pub fn tess_str_release(value: Int) -> Unit {
         return;
     }
     if (count == 1) {
-        __tess_free(rt_str_data(value));
         __tess_free(value);
     } else {
         unsafe {

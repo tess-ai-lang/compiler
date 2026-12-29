@@ -1,6 +1,6 @@
 [package]
 name = "tessrc"
-version = "0.6.24"
+version = "0.6.25"
 edition = "2021"
 build = "build.rs"
 default-run = "tessrc"
