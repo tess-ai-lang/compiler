@@ -1,0 +1,298 @@
+// Tess runtime — core map (v0.5 M23C twenty-ninth slice).
+//
+// A `Map<K, V>` value is an opaque heap pointer. Entries live as 16-byte
+// records `{key: i64, value: i64}` in insertion order inside a growable
+// buffer shared with `array.tess`; lookups scan linearly. `Int` keys compare
+// directly, `String` keys go through `tess_str_eq`.
+//
+// The map owns its string keys and values: `tess_map_insert` retains them,
+// replacement releases the old value, and `tess_map_remove` releases both the
+// removed key and value. `tess_map_get` retains string values before storing
+// them in the returned Option, and `tess_map_keys` retains string keys and
+// returns an owning `[String]` buffer (`is_string = 1`).
+//
+// Since the thirty-seventh slice the map object is reference counted: the map
+// header carries `rc` (slot 5), `tess_map_retain`/`tess_map_release` adjust it,
+// and the MIR lowering releases direct local maps at scope exit. Releasing the
+// last reference drops the entry strings, the entry buffer and the map object.
+//
+// Since the thirty-eighth slice maps carried directly by a struct field, a
+// `[Map]` element, or a user enum/Option/Result payload are released when the
+// owning local binding leaves its scope: struct fields are snapshotted per
+// binding, enum payloads are released by tag, and `[Map]` buffers release their
+// elements when the last buffer reference dies. Only one direct nesting level
+// is reclaimed; maps reached through two or more composite layers (for example
+// a struct field whose type is another struct, or `option(option(map))`) stay
+// alive for the process lifetime. Composite objects and array shells are not
+// freed, matching the existing memory model.
+//
+// Map object layout (40 bytes):
+//
+//   {i64 len, i64 key_is_string, i64 data, i64 value_is_string, i64 rc}
+//
+// `data` points at a `tess_array_buf_*` payload; the entry size is 16 bytes.
+
+fn __tess_alloc(size: Int) -> Int {
+}
+
+fn __tess_free(pointer: Int) -> Unit {
+}
+
+fn __tess_array_buf_release(data: Int, live_len: Int) -> Unit {
+}
+
+fn __tess_str_eq(left: Int, right: Int) -> Int {
+}
+
+fn __tess_str_retain(value: Int) -> Int {
+}
+
+fn __tess_str_release(value: Int) -> Unit {
+}
+
+fn __tess_array_buf_reserve(
+    data: Int,
+    live_len: Int,
+    min_cap: Int,
+    elem_size: Int,
+    is_string: Int,
+) -> Int {
+}
+
+fn __tess_mir_array_new(length: Int, elem_size: Int, is_string: Int) -> Int {
+}
+
+fn rt_map_load(address: Int) -> Int {
+    var value: Int = 0;
+    unsafe {
+        value = load_i64(address);
+    };
+    return value;
+}
+
+fn rt_map_store(address: Int, value: Int) -> Unit {
+    unsafe {
+        store_i64(address, value);
+    };
+    return;
+}
+
+fn rt_map_zero(address: Int, bytes: Int) -> Unit {
+    if (bytes <= 0) {
+        return;
+    }
+    unsafe {
+        memset(address, 0, bytes);
+    };
+    return;
+}
+
+/// Allocate an empty map. `key_is_string` selects `tess_str_eq` for lookups;
+/// `value_is_string` enables value retain/release.
+pub fn tess_map_new(key_is_string: Int, value_is_string: Int) -> Int {
+    let map: Int = __tess_alloc(40);
+    if (map == 0) {
+        return 0;
+    }
+    rt_map_zero(map, 40);
+    rt_map_store(map + 8, key_is_string);
+    rt_map_store(map + 24, value_is_string);
+    rt_map_store(map + 32, 1);
+    return map;
+}
+
+/// Add one owner to a map value (v0.5 M23C thirty-seventh slice).
+pub fn tess_map_retain(map: Int) -> Unit {
+    if (map == 0) {
+        return;
+    }
+    rt_map_store(map + 32, rt_map_load(map + 32) + 1);
+    return;
+}
+
+/// Drop one owner; the last one releases entry strings and the entry buffer,
+/// then frees the map object (v0.5 M23C thirty-seventh slice).
+pub fn tess_map_release(map: Int) -> Unit {
+    if (map == 0) {
+        return;
+    }
+    let remaining: Int = rt_map_load(map + 32) - 1;
+    rt_map_store(map + 32, remaining);
+    if (remaining > 0) {
+        return;
+    }
+    let length: Int = rt_map_load(map);
+    let data: Int = rt_map_load(map + 16);
+    let key_is_string: Int = rt_map_load(map + 8);
+    let value_is_string: Int = rt_map_load(map + 24);
+    if (data != 0) {
+        var index: Int = 0;
+        while (index < length) {
+            if (key_is_string == 1) {
+                __tess_str_release(rt_map_load(data + index * 16));
+            }
+            if (value_is_string == 1) {
+                __tess_str_release(rt_map_load(data + index * 16 + 8));
+            }
+            index = index + 1;
+        }
+        __tess_array_buf_release(data, length);
+    }
+    __tess_free(map);
+    return;
+}
+
+/// Index of `key` in the entry order, or -1 when absent.
+fn rt_map_find(map: Int, key: Int) -> Int {
+    if (map == 0) {
+        return -1;
+    }
+    let length: Int = rt_map_load(map);
+    let data: Int = rt_map_load(map + 16);
+    if (data == 0) {
+        return -1;
+    }
+    let is_string: Int = rt_map_load(map + 8);
+    var index: Int = 0;
+    while (index < length) {
+        let entry_key: Int = rt_map_load(data + index * 16);
+        var equal: Int = 0;
+        if (is_string == 1) {
+            equal = __tess_str_eq(entry_key, key);
+        } else {
+            if (entry_key == key) {
+                equal = 1;
+            }
+        }
+        if (equal == 1) {
+            return index;
+        }
+        index = index + 1;
+    }
+    return -1;
+}
+
+/// Insert or replace `key`. Replacing keeps the original position.
+pub fn tess_map_insert(map: Int, key: Int, value: Int) -> Unit {
+    if (map == 0) {
+        return;
+    }
+    let key_is_string: Int = rt_map_load(map + 8);
+    let value_is_string: Int = rt_map_load(map + 24);
+    let found: Int = rt_map_find(map, key);
+    let length: Int = rt_map_load(map);
+    let data: Int = rt_map_load(map + 16);
+    if (found >= 0) {
+        if (value_is_string == 1) {
+            // Retain the new value before releasing the old one so replacing a
+            // string with the same pointer stays safe.
+            __tess_str_retain(value);
+            __tess_str_release(rt_map_load(data + found * 16 + 8));
+        }
+        rt_map_store(data + found * 16 + 8, value);
+        return;
+    }
+    let grown: Int = __tess_array_buf_reserve(data, length, length + 1, 16, 0);
+    if (grown == 0) {
+        return;
+    }
+    rt_map_store(map + 16, grown);
+    if (key_is_string == 1) {
+        __tess_str_retain(key);
+    }
+    if (value_is_string == 1) {
+        __tess_str_retain(value);
+    }
+    rt_map_store(grown + length * 16, key);
+    rt_map_store(grown + length * 16 + 8, value);
+    rt_map_store(map, length + 1);
+    return;
+}
+
+/// `Some(value)` (tag 0) or `None` (tag 1) as a 16-byte Option record.
+pub fn tess_map_get(map: Int, key: Int) -> Int {
+    let option: Int = __tess_alloc(16);
+    if (option == 0) {
+        return 0;
+    }
+    let found: Int = rt_map_find(map, key);
+    if (found < 0) {
+        rt_map_store(option, 1);
+        return option;
+    }
+    let data: Int = rt_map_load(map + 16);
+    let value: Int = rt_map_load(data + found * 16 + 8);
+    if (rt_map_load(map + 24) == 1) {
+        // The returned Option owns its string value so a later remove cannot
+        // invalidate it.
+        __tess_str_retain(value);
+    }
+    rt_map_store(option, 0);
+    rt_map_store(option + 8, value);
+    return option;
+}
+
+/// Remove `key` and compact the following entries; absent keys are a no-op.
+pub fn tess_map_remove(map: Int, key: Int) -> Unit {
+    let found: Int = rt_map_find(map, key);
+    if (found < 0) {
+        return;
+    }
+    let key_is_string: Int = rt_map_load(map + 8);
+    let value_is_string: Int = rt_map_load(map + 24);
+    let length: Int = rt_map_load(map);
+    let data: Int = rt_map_load(map + 16);
+    let removed_key: Int = rt_map_load(data + found * 16);
+    let removed_value: Int = rt_map_load(data + found * 16 + 8);
+    var index: Int = found;
+    while (index + 1 < length) {
+        rt_map_store(data + index * 16, rt_map_load(data + (index + 1) * 16));
+        rt_map_store(data + index * 16 + 8, rt_map_load(data + (index + 1) * 16 + 8));
+        index = index + 1;
+    }
+    rt_map_store(map, length - 1);
+    if (key_is_string == 1) {
+        __tess_str_release(removed_key);
+    }
+    if (value_is_string == 1) {
+        __tess_str_release(removed_value);
+    }
+    return;
+}
+
+/// Number of entries.
+pub fn tess_map_len(map: Int) -> Int {
+    if (map == 0) {
+        return 0;
+    }
+    return rt_map_load(map);
+}
+
+/// Fresh `[K]` with the keys in insertion order. String keys are retained and
+/// the buffer is marked owning (`is_string = 1`); see the module header.
+pub fn tess_map_keys(map: Int) -> Int {
+    if (map == 0) {
+        return __tess_mir_array_new(0, 8, 0);
+    }
+    let length: Int = rt_map_load(map);
+    let key_is_string: Int = rt_map_load(map + 8);
+    let array: Int = __tess_mir_array_new(length, 8, key_is_string);
+    if (array == 0) {
+        return 0;
+    }
+    let out: Int = rt_map_load(array + 8);
+    if (out == 0) {
+        return array;
+    }
+    let data: Int = rt_map_load(map + 16);
+    var index: Int = 0;
+    while (index < length) {
+        let entry_key: Int = rt_map_load(data + index * 16);
+        if (key_is_string == 1) {
+            __tess_str_retain(entry_key);
+        }
+        rt_map_store(out + index * 8, entry_key);
+        index = index + 1;
+    }
+    return array;
+}

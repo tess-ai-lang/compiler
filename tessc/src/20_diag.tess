@@ -1,0 +1,73 @@
+/// Stable ordering: (line, column, code), matching the reference compiler.
+import "10_token.tess" as tok;
+
+pub fn diag_before(left: tok::Diagnostic, right: tok::Diagnostic) -> Bool {
+    if (left.line != right.line) {
+        return left.line < right.line;
+    }
+    if (left.col != right.col) {
+        return left.col < right.col;
+    }
+    return left.code < right.code;
+}
+
+pub fn sort_diagnostics(items: [tok::Diagnostic]) -> [tok::Diagnostic] {
+    var out = items;
+    var i = 1;
+    while (i < out.len()) {
+        let current = out[i];
+        var j = i - 1;
+        while (j >= 0 && diag_before(current, out[j])) {
+            out.set(j + 1, out[j]);
+            j = j - 1;
+        }
+        out.set(j + 1, current);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Exact diagnostic equality: same code, message and span.
+pub fn diag_same(left: tok::Diagnostic, right: tok::Diagnostic) -> Bool {
+    if (left.code != right.code) {
+        return false;
+    }
+    if (left.message != right.message) {
+        return false;
+    }
+    if (left.line != right.line) {
+        return false;
+    }
+    if (left.col != right.col) {
+        return false;
+    }
+    if (left.end_line != right.end_line) {
+        return false;
+    }
+    if (left.end_col != right.end_col) {
+        return false;
+    }
+    return true;
+}
+
+/// Drop exact duplicates while preserving the first occurrence, matching the
+/// reference checker's semantic diagnostic `dedup`.
+pub fn dedup_diagnostics(items: [tok::Diagnostic]) -> [tok::Diagnostic] {
+    var out: [tok::Diagnostic] = [];
+    var i = 0;
+    while (i < items.len()) {
+        var seen = false;
+        var j = 0;
+        while (j < out.len()) {
+            if (diag_same(out[j], items[i])) {
+                seen = true;
+            }
+            j = j + 1;
+        }
+        if (!seen) {
+            out.push(items[i]);
+        }
+        i = i + 1;
+    }
+    return out;
+}

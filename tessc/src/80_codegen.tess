@@ -1,0 +1,33 @@
+/// Shared code-generation plumbing types for the bootstrap driver.
+///
+/// The M7 textual LLVM IR emitter that used to live in this file was removed
+/// in v0.5 M24: bootstrap code generation now goes through `100_mir.tess` →
+/// `110_lower.tess` → `130_asm.tess` → `150_obj.tess` and `tess-link`.
+/// Only the symbols still referenced by `90_main.tess` remain here.
+
+/// One compiler-generated extern: canonical Tess name -> C bridge symbol.
+pub struct CgExtern {
+    pub var name: String,
+    pub var symbol: String,
+}
+
+/// Toolchain-level code generation options (M4/M7 parity).
+pub struct CgOptions {
+    pub var debug: Bool,
+    pub var json_errors: Bool,
+    pub var source_file: String,
+    pub var test_mode: Bool,
+    pub var lib_mode: Bool,
+    /// M12: plugin bridge externs (declared, not compiled).
+    pub var externs: [CgExtern],
+    /// M12: generated C bridge linked into the host.
+    pub var bridge: String,
+}
+
+/// Small shared text helper used by the CLI driver.
+pub fn cg_pick_str(cond: Bool, yes: String, no: String) -> String {
+    if (cond) {
+        return yes;
+    }
+    return no;
+}

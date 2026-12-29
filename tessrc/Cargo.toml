@@ -1,0 +1,33 @@
+[package]
+name = "tessrc"
+version = "0.6.23"
+edition = "2021"
+build = "build.rs"
+default-run = "tessrc"
+description = "Tess compiler (M0-M23D: frontend, MIR, x86-64 backend, object files, runtime slice, static/dynamic linker with ELF shared objects (lazy PLT binding) and Windows PE/COFF executables/DLLs/resources plus a Windows x64 runtime shim with filesystem, process, plugin and console (WriteConsoleW) support, C ABI cdylibs, default self-hosted link path, DWARF debug info (ELF and Windows PE, including parameter/local variables and .debug_loc scope ranges), static ELF/PE ABI verification (including Windows .pdata/.xdata unwind-table validation), bootstrap, v0.3 C ABI dynamic libraries, v0.4 file imports)"
+license = "MIT"
+
+[lib]
+name = "tessrc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tessrc"
+path = "src/main.rs"
+
+[[bin]]
+name = "tess-objdump"
+path = "src/bin/tess-objdump.rs"
+
+[[bin]]
+name = "tess-link"
+path = "src/bin/tess-link.rs"
+
+[[bin]]
+name = "tess-res"
+path = "src/bin/tess-res.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3

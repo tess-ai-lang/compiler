@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=gbk">
+<title>14. 完整示例程序集 - Tess 开发手册（v0.6.23）</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="nav"><a href="ch13.html">&larr; 13. 诊断与排障</a>　|　<a href="index.html">目录</a>　|　<a href="ch15.html">15. 附录：AI 与人类速查 &rarr;</a></div>
+<div class="doc-header"><div class="doc-title">Tess 开发手册（v0.6.23）</div><div class="doc-sub"><a href="index.html">返回目录</a>　|　第 14 / 15 章</div></div>
+<h1><a name="14-完整示例程序集"></a>14. 完整示例程序集</h1>
+<h2><a name="141-hello-cli"></a>14.1 Hello CLI</h2>
+<pre><code class="language-tess">fn main() -&gt; Unit {
+    print("Hello, Tess!");
+    return;
+}</code></pre>
+<pre><code class="language-bash">tessc run hello.tess</code></pre>
+<h2><a name="142-参数解析与退出码"></a>14.2 参数解析与退出码</h2>
+<pre><code class="language-tess">import std::cli;
+
+fn main() -&gt; Result&lt;Unit, Error&gt; {
+    let args = cli::args();
+    if (args.len() &lt; 2) {
+        eprintln("usage: greet &lt;name&gt;");
+        return err(Error::new("missing argument"));
+    }
+    let name = args[1];
+    print(format("Hello, {}!", name));
+    return ok(());
+}</code></pre>
+<pre><code class="language-bash">tessc run greet.tess -- Tess    # 输出 Hello, Tess!</code></pre>
+<h2><a name="143-文件复制错误传播"></a>14.3 文件复制（错误传播）</h2>
+<pre><code class="language-tess">import std::cli;
+import std::fs;
+
+fn main() -&gt; Result&lt;Unit, Error&gt; {
+    let args = cli::args();
+    if (args.len() != 3) {
+        eprintln("usage: copy &lt;src&gt; &lt;dst&gt;");
+        return err(Error::new("invalid arguments"));
+    }
+    let src = args[1];
+    let dst = args[2];
+    fs::copy(src, dst)?;
+    print(format("copied {} -&gt; {}", src, dst));
+    return ok(());
+}</code></pre>
+<h2><a name="144-子命令--枚举--match"></a>14.4 子命令 + 枚举 + match</h2>
+<pre><code class="language-tess">import std::cli;
+import std::fs;
+
+enum Command {
+    Read(String),
+    Write(String, String),
+    Help,
+}
+
+fn parse(args: [String]) -&gt; Result&lt;Command, Error&gt; {
+    if (args.len() &lt; 2) {
+        return ok(Command::Help);
+    }
+    let verb = args[1];
+    if (verb == "read") {
+        if (args.len() != 3) {
+            return err(Error::new("read needs a path"));
+        }
+        return ok(Command::Read(args[2]));
+    }
+    if (verb == "write") {
+        if (args.len() != 4) {
+            return err(Error::new("write needs path and content"));
+        }
+        return ok(Command::Write(args[2], args[3]));
+    }
+    return ok(Command::Help);
+}
+
+fn run(command: Command) -&gt; Result&lt;Unit, Error&gt; {
+    match (command) {
+        case Read(path) =&gt; {
+            let text = fs::read_text(path)?;
+            print(text);
+        }
+        case Write(path, content) =&gt; {
+            fs::write_text(path, content)?;
+            print("written");
+        }
+        case Help =&gt; {
+            eprintln("usage: tool read &lt;path&gt; | tool write &lt;path&gt; &lt;content&gt;");
+        }
+    }
+    return ok(());
+}
+
+fn main() -&gt; Result&lt;Unit, Error&gt; {
+    let command = parse(cli::args())?;
+    return run(command);
+}</code></pre>
+<h2><a name="145-泛型--trait--测试"></a>14.5 泛型 + trait + 测试</h2>
+<pre><code class="language-tess">trait Summary {
+    fn summary(self: &amp;Self) -&gt; String;
+
+    // 默认方法：impl 省略时按具体 Self 实例化
+    fn banner(self: &amp;Self) -&gt; String {
+        return format("== {} ==", self.summary());
+    }
+}
+
+struct Report {
+    pub title: String,
+    pub lines: Int,
+}
+
+impl Summary for Report {
+    fn summary(self: &amp;Self) -&gt; String {
+        return format("{}: {} lines", self.title, self.lines);
+    }
+}
+
+fn print_all&lt;T: Summary&gt;(items: [T]) -&gt; Unit {
+    for (item in items) {
+        print(item.summary());
+    }
+    return;
+}
+
+test "summary format" {
+    let report = Report { title: "daily", lines: 12 };
+    assert(report.summary() == "daily: 12 lines", "summary");
+    assert(report.banner() == "== daily: 12 lines ==", "banner");
+}</code></pre>
+<pre><code class="language-bash">tessc test report.tess</code></pre>
+<h2><a name="146-借用与-cow"></a>14.6 借用与 COW</h2>
+<pre><code class="language-tess">fn total_length(texts: &amp;[String]) -&gt; Int {
+    var total = 0;
+    for (text in texts) {
+        total += text.len();
+    }
+    return total;
+}
+
+fn main() -&gt; Unit {
+    let texts = ["ab", "cde"];
+    print(format("{}", total_length(&amp;texts)));
+    return;
+}</code></pre>
+<h2><a name="147-数组与方法"></a>14.7 数组与方法</h2>
+<pre><code class="language-tess">fn main() -&gt; Unit {
+    var xs = [3, 1, 2];
+    xs.push(4);
+    xs.sort();
+    let second = xs.get(1);      // Int?
+    match (second) {
+        case some(v) =&gt; {
+            print(format("second={}", v));
+        }
+        case none =&gt; {
+            print("missing");
+        }
+    }
+    for (x in xs) {
+        print(format("{}", x));
+    }
+    return;
+}</code></pre>
+<h2><a name="148-模块化项目"></a>14.8 模块化项目</h2>
+<pre><code class="language-text">project/
+├── main.tess
+└── util/
+    └── math.tess</code></pre>
+<pre><code class="language-tess">// util/math.tess
+pub fn square(x: Int) -&gt; Int {
+    return x * x;
+}</code></pre>
+<pre><code class="language-tess">// main.tess
+import "util/math.tess" as math;
+
+fn main() -&gt; Unit {
+    print(format("{}", math::square(5)));
+    return;
+}</code></pre>
+<pre><code class="language-bash">tessc check main.tess
+tessc fmt main.tess util/math.tess
+tessc run main.tess        # 输出 25</code></pre>
+<h2><a name="149-系统库调用linux-x86-64"></a>14.9 系统库调用（Linux x86-64）</h2>
+<pre><code class="language-tess">extern fn getpid() -&gt; Int;
+
+fn main() -&gt; Unit {
+    var pid: Int = 0;
+    unsafe {
+        pid = getpid();
+    };
+    print(format("{}", pid &gt; 0));
+    return;
+}</code></pre>
+<pre><code class="language-bash">tessc run pid.tess        # 输出 true（Linux x86-64；Windows 见 12.5 节示例）</code></pre>
+<h2><a name="1410-第三方库调用windows--linux"></a>14.10 第三方库调用（Windows / Linux）</h2>
+<p>在 <code>extern</code> 与 <code>fn</code> 之间写库名，即可绑定第三方 <code>.dll</code>/<code>.so</code>（v0.6.2）。</p>
+<p>Windows x86-64（<code>user32.dll</code>）：</p>
+<pre><code class="language-tess">extern fn GetCurrentProcessId() -&gt; Int;
+extern "user32.dll" fn GetDoubleClickTime() -&gt; Int;
+
+fn main() -&gt; Unit {
+    var pid: Int = 0;
+    var ticks: Int = 0;
+    unsafe {
+        pid = GetCurrentProcessId();
+        ticks = GetDoubleClickTime();
+    };
+    print(format("{} {}", pid &gt; 0, ticks &gt; 0));
+    return;
+}</code></pre>
+<pre><code class="language-bash">tessc run user32.tess     # 输出 true true（Windows x86-64；需可定位 user32.dll）</code></pre>
+<p>Linux x86-64（<code>libm.so.6</code>）：</p>
+<pre><code class="language-tess">extern fn getpid() -&gt; Int;
+extern "libm.so.6" fn cos(x: Float64) -&gt; Float64;
+
+fn main() -&gt; Unit {
+    var pid: Int = 0;
+    var value: Float64 = 0.0;
+    unsafe {
+        pid = getpid();
+        value = cos(0.0);
+    };
+    print(format("{} {}", pid &gt; 0, value &gt; 0.9));
+    return;
+}</code></pre>
+<pre><code class="language-bash">tessc run libm.tess       # 输出 true true（Linux x86-64；需可定位 libm.so.6）</code></pre>
+<p>第三方库需位于系统加载器搜索路径（Windows 可执行文件目录/PATH，Linux 默认库目录/<code>LD_LIBRARY_PATH</code>）；Linux 产物不写 RPATH，库名不能带路径（否则报 <code>E9009</code>）。</p>
+<h2><a name="1411-中间表示与-mb-复用构建v063--v065"></a>14.11 中间表示与 <code>.mb</code> 复用构建（v0.6.3 / v0.6.5）</h2>
+<pre><code class="language-bash"># 1. 从源码导出 MIR 文本与二进制压缩容器
+tessc build --emit-mir --no-link hello.tess    # hello.mir
+tessc build --emit-mb --no-link hello.tess     # hello.mb
+
+# 2. 直接用 MIR / .mb 编译（不经过前端）
+tessc build hello.mir -o hello_from_mir
+tessc build hello.mb  -o hello_from_mb
+
+# 3. 也可以只产出汇编或目标文件
+tessc build hello.mb --emit-asm --no-link      # 产出 hello.s
+tessc build hello.mb --emit-obj --no-link      # 产出 hello.o / hello.obj</code></pre>
+<ul>
+<li><code>.mir</code> 与 <code>.mb</code> 解码后的文本严格 1:1 对映，两种输入生成的程序行为一致。</li>
+<li>文件头的 <code>.target</code> 必须与 <code>--target</code>（默认宿主）一致，否则 <code>E4020</code>；<code>--emit-mir</code>/<code>--emit-mb</code>/<code>--debug</code>/清单/插件选项对 MIR 输入不可用（<code>E4020</code>）。</li>
+<li>容器损坏或 MIR 校验失败时退出码为 <code>2</code>，不会留下半成品可执行文件。</li>
+</ul>
+<h2><a name="1412-交叉编译到另一操作系统v064"></a>14.12 交叉编译到另一操作系统（v0.6.4）</h2>
+<pre><code class="language-bash">tessc targets                                    # 查看目标三元组与宿主标记
+tessc build --target x86_64-pc-windows-msvc -o build/hello.exe hello.tess   # 在 Linux 上编出 Windows 可执行文件
+tessc build --target x86_64-unknown-linux-gnu -o build/hello hello.tess     # 在 Windows 上编出 Linux 可执行文件
+
+# 为交叉目标准备 runtime 归档
+tessc build-runtime --target x86_64-pc-windows-msvc -o tessrt.lib
+tessc build-runtime --target x86_64-unknown-linux-gnu -o libtessrt.a</code></pre>
+<ul>
+<li>交叉产物按目标格式输出：Linux 为 ELF64（<code>.o</code>），Windows 为 PE32+ / COFF（<code>.exe</code>、<code>.obj</code>）。</li>
+<li><code>run</code> / <code>test</code> / <code>build --lib</code> 与插件桥接仅支持宿主目标；在非宿主目标上使用会报 <code>E4020</code>（退出码 <code>2</code>）。</li>
+<li>交叉产物需复制到目标系统上运行验证。</li>
+</ul>
+<h2><a name="1413-tlb-预构建插件库v066--v067--v0621--v0622--v0623"></a>14.13 <code>.tlb</code> 预构建插件库（v0.6.6 / v0.6.7 / v0.6.21 / v0.6.22 / v0.6.23）</h2>
+<p>项目布局：</p>
+<pre><code class="language-text">project/
+├── tess.toml
+├── host.tess
+└── math/
+    └── src/math.tess</code></pre>
+<p>首次构建（源码 + 契约）：</p>
+<pre><code class="language-toml">[build]
+plugin-mode = "dynamic"
+
+[plugins.math]
+abi = "math.tessabi.json"
+source = "math/src/math.tess"</code></pre>
+<pre><code class="language-bash">tessc build --plugin-mode=dynamic host.tess
+# 产出 dist/math/math.tlb、dist/math/math.tessabi.json、dist/math/math.h
+# 以及 dist/math/&lt;target&gt;/math.dll（或 .so）</code></pre>
+<p>单独构建插件库（v0.6.7，无 <code>main</code> 也可；v0.6.22 起 <code>static</code> 亦可）：</p>
+<pre><code class="language-bash">tessc build --plugin-mode=dynamic math/src/math.tess
+# 输入匹配 [plugins.math].source，产出 math/src/math.tlb
+tessc build --plugin-mode=static math/src/math.tess
+# v0.6.22：同样产出 math/src/math.tlb，与 dynamic 逐字节一致</code></pre>
+<p>改为只引用预构建 <code>.tlb</code>（不再需要 <code>source</code> 与 <code>abi</code>）：</p>
+<pre><code class="language-toml">[plugins.math]
+tlb = "dist/math/math.tlb"</code></pre>
+<pre><code class="language-bash">tessc build --plugin-mode=dynamic host.tess   # 由 .tlb 的 plugin.mb 生成动态库，宿主惰性加载
+tessc build --plugin-mode=static host.tess    # 解包 .tlb 内全部 .tess 源码，与宿主编成单个可执行文件</code></pre>
+<ul>
+<li><code>.tlb</code> 内含 <code>tlb.json</code>、<code>math.tessabi.json</code>、<code>math.h</code>、<code>plugin.mb</code> 与 <code>src/</code> 下全部源码，是确定性 STORE zip。</li>
+<li><code>.tlb</code> 损坏、目标不匹配或缺文件时报 <code>E9007</code>，不落半成品产物。</li>
+<li>v0.6.7 起宿主清单不再接受 <code>path</code>（出现报 <code>E9004</code>），<code>dynamic</code> 只接受 <code>source</code> 或 <code>tlb</code>；独立构建默认在源文件同目录产出 <code>&lt;stem&gt;.tlb</code>，可用 <code>-o</code> 指定文件或目录。</li>
+</ul>
+<p>依赖插件与外部插件目录（v0.6.10 / v0.6.11 / v0.6.21 / v0.6.22 / v0.6.23）：</p>
+<pre><code class="language-toml">[package]
+name = "tess_app"
+version = "0.1.0"
+plugins_dir = "~/.tailor/plugins/"   # v0.6.22：可选，全局插件目录（前导 ~ 展开为家目录）
+
+[build]
+plugin-output = "out/plugins"        # 可选：动态库全局输出目录（相对 tess.toml，禁绝对路径与 ..）
+plugin-dirs = ["../shared/plugins"]  # 可选：外部插件目录，按序优先查找
+copy = [{ from = "assets/data.txt", to = "data/data.txt" }]  # v0.6.23：可选，构建成功后复制到输出目录
+
+[plugins.math]
+source = "plugins/math/src/math.tess"
+abi = "dist/math/math.tessabi.json"
+output = "out/math"                  # 可选：按插件覆盖输出目录
+
+[plugins.helper]
+tlb = "dist/helper/helper.tlb"
+export = "static"                    # 作为依赖插件时必填：static | dynamic</code></pre>
+<pre><code class="language-bash">tessc build --plugin-mode=dynamic host.tess
+# 动态库：out/plugins/math.0.1.0.dll（Windows）或 .so（Linux），版本取 [package] version
+# 随后按 copy 清单复制 assets/data.txt -&gt; &lt;输出目录&gt;/data/data.txt</code></pre>
+<ul>
+<li>动态库命名 <code>&lt;别名&gt;.&lt;版本&gt;.&lt;扩展名&gt;</code>；输出目录 <code>[plugins.&lt;别名&gt;] output</code> &gt; <code>[build] plugin-output</code> &gt; <code>build</code> 主程序同目录 / <code>run</code> 的 <code>dist/&lt;别名&gt;/&lt;target&gt;/</code>；包元数据恒在 <code>dist/</code> 下。</li>
+<li><code>output</code>/<code>plugin-output</code> 须为相对清单目录且不含 <code>..</code> 的路径，否则 <code>E9007</code>；<code>plugin-dirs</code> 须为非空字符串数组，否则 <code>E9007</code>；<code>plugins_dir</code> 须为非空字符串，否则 <code>E9007</code>。</li>
+<li>外部插件目录查找顺序为 <code>[build] plugin-dirs</code>（按声明顺序）→ <code>[package] plugins_dir</code> → 清单目录回退；两者条目的前导 <code>~</code>（<code>~</code>、<code>~/</code>、<code>~\</code>）展开为家目录（Windows 优先 <code>USERPROFILE</code>、其它平台优先 <code>HOME</code>）。</li>
+<li><code>export = "dynamic"</code> 的依赖要求主体插件以 <code>--plugin-mode=dynamic</code> 编译，<code>static</code>（含独立插件库 <code>--plugin-mode=static</code>）命中报 <code>E4020</code>；依赖缺失/非法 <code>export</code>/依赖环报 <code>E9008</code>。</li>
+<li><code>plugin-dirs</code>/<code>plugins_dir</code> 仅作用于 <code>[plugins.&lt;别名&gt;]</code> 的 <code>source</code>/<code>abi</code>/<code>tlb</code>（逐文件先外部目录后回退项目目录），不作用于 <code>[lib] root</code>。</li>
+<li><code>[build] copy</code> 条目 <code>{ from, to }</code> 须为非空相对路径且不含 <code>..</code> 与盘符（否则 <code>E9007</code>，条目未知键 <code>E9004</code>），仅支持单文件；<code>build</code>/<code>run</code>/<code>build --lib</code>/独立与动态插件库构建成功后复制到各自输出目录，源文件缺失或复制失败报 <code>E9007</code>（退出码 2）且不产出构建产物。</li>
+</ul>
+<hr>
+<div class="nav nav-bottom"><a href="ch13.html">&larr; 13. 诊断与排障</a>　|　<a href="index.html">目录</a>　|　<a href="ch15.html">15. 附录：AI 与人类速查 &rarr;</a></div>
+</body>
+</html>
