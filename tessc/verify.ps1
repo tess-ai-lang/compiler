@@ -133,12 +133,12 @@ if (-not (Test-Path -LiteralPath $tessc -PathType Leaf)) {
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ('tess-verify-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 try {
-    # The bootstrap `build --lib` path links with the self-hosted tess-link and
+    # The bootstrap `build --lib` path links with the self-hosted tessrc-link and
     # runtime archive; point it at the reference build outputs and pre-create
     # the output roots (the bootstrap writer does not create the top directory).
-    $env:TESS_LINK = Join-Path $root 'tessrc/target/debug/tess-link.exe'
+    $env:TESS_LINK = Join-Path $root 'tessrc/target/debug/tessrc-link.exe'
     if (-not (Test-Path -LiteralPath $env:TESS_LINK -PathType Leaf)) {
-        $env:TESS_LINK = Join-Path $root 'tessrc/target/debug/tess-link'
+        $env:TESS_LINK = Join-Path $root 'tessrc/target/debug/tessrc-link'
     }
     $env:TESS_RUNTIME_ARCHIVE = Join-Path $root 'runtime/prebuilt/x86_64-pc-windows-msvc/tessrt.lib'
     foreach ($sub in @('rust', 'tessc', 'point-rust', 'point-tess')) {

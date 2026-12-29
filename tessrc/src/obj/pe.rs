@@ -293,7 +293,7 @@ fn read_pe(bytes: &[u8], require_dll: bool) -> Result<PeImage, String> {
     }
 
     // COFF string table for `/offset` long section names (v0.5 M22T). It
-    // follows the symbol table; images written by `tess-link` set
+    // follows the symbol table; images written by `tessrc-link` set
     // `PointerToSymbolTable` to its start with `NumberOfSymbols = 0`.
     let string_table = if symbol_table_pointer != 0 {
         let offset = symbol_table_pointer

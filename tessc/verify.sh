@@ -13,7 +13,7 @@ root="$(dirname "$here")"
 
 cd "$root/compiler"
 # Build the driver binaries first: the bootstrap `build --lib` and plugin paths
-# link with the self-hosted `tess-link` and runtime archive.
+# link with the self-hosted `tessrc-link` and runtime archive.
 cargo build --bins
 
 # Run one test at a time: each test may spawn a bootstrap compile that peaks
@@ -33,7 +33,7 @@ tessc="$here/build/tessc"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tessc" "$work/rust" "$work/point-tess" "$work/point-rust"
-export TESS_LINK="$root/tessrc/target/debug/tess-link"
+export TESS_LINK="$root/tessrc/target/debug/tessrc-link"
 export TESS_RUNTIME_ARCHIVE="$root/runtime/prebuilt/x86_64-unknown-linux-gnu/libtessrt.a"
 manifest="$root/tessrc/tests/fixtures/cdylib/math/tess.toml"
 

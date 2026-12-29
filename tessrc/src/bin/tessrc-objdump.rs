@@ -1,4 +1,4 @@
-//! `tess-objdump` — read ELF64/COFF x64 objects without binutils (v0.5 M20).
+//! `tessrc-objdump` — read ELF64/COFF x64 objects without binutils (v0.5 M20).
 
 use std::process::ExitCode;
 
@@ -7,17 +7,17 @@ use tessrc::obj::{ObjectFile, ObjectFormat, RelocKind};
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next() else {
-        eprintln!("usage: tess-objdump <object-file>");
+        eprintln!("usage: tessrc-objdump <object-file>");
         return ExitCode::from(2);
     };
     if args.next().is_some() {
-        eprintln!("usage: tess-objdump <object-file>");
+        eprintln!("usage: tessrc-objdump <object-file>");
         return ExitCode::from(2);
     }
     match dump(&path) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("tess-objdump: error: {message}");
+            eprintln!("tessrc-objdump: error: {message}");
             ExitCode::from(2)
         }
     }

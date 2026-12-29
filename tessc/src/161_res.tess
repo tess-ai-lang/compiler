@@ -1,0 +1,1239 @@
+/// Self-hosted Windows resource compiler (v0.5 M22L), the Tess language
+/// implementation mirroring `tessrc/src/res.rs`.
+///
+/// Parses the restricted `resources/tess.rc` subset (`ICON`, `VERSIONINFO`,
+/// `StringFileInfo`, `VarFileInfo`). The result is a COFF x64 object with a
+/// single `.rsrc` section; the PE linker merges that section and publishes it
+/// through the resource data directory.
+
+import "160_objread.tess" as objr;
+import "150_obj.tess" as objs;
+import "140_encode.tess" as encode;
+import std::fs;
+import std::path;
+import std::string;
+
+const RES_DEFAULT_LANGUAGE: Int = 1033;
+
+// Token kinds.
+const RES_TK_IDENT: Int = 0;
+const RES_TK_NUMBER: Int = 1;
+const RES_TK_STRING: Int = 2;
+const RES_TK_LBRACE: Int = 3;
+const RES_TK_RBRACE: Int = 4;
+const RES_TK_COMMA: Int = 5;
+const RES_TK_EOF: Int = 6;
+
+pub struct ResToken {
+    pub var kind: Int,
+    pub var text: String,
+    pub var number: Int,
+    pub var line: Int,
+}
+
+fn res_token(kind: Int, text: String, number: Int, line: Int) -> ResToken {
+    return ResToken { kind: kind, text: text, number: number, line: line };
+}
+
+fn res_is_digit(ch: String) -> Bool {
+    if (ch == "") {
+        return false;
+    }
+    return ch >= "0" && ch <= "9";
+}
+
+fn res_is_alpha(ch: String) -> Bool {
+    if (ch == "") {
+        return false;
+    }
+    return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch == "_";
+}
+
+fn res_is_alnum(ch: String) -> Bool {
+    return res_is_alpha(ch) || res_is_digit(ch);
+}
+
+fn res_is_hex_digit(ch: String) -> Bool {
+    if (res_is_digit(ch)) {
+        return true;
+    }
+    return (ch >= "a" && ch <= "f") || (ch >= "A" && ch <= "F");
+}
+
+fn res_hex_value(ch: String) -> Int {
+    if (ch >= "0" && ch <= "9") {
+        return string::byte_at(ch, 0) - 48;
+    }
+    if (ch >= "a" && ch <= "f") {
+        return string::byte_at(ch, 0) - 97 + 10;
+    }
+    return string::byte_at(ch, 0) - 65 + 10;
+}
+
+pub fn res_lex(text: String, source: String) -> Result<[ResToken], Error> {
+    let chars = text.chars();
+    var tokens: [ResToken] = [];
+    var index = 0;
+    var line = 1;
+    while (index < chars.len()) {
+        let ch = chars[index];
+        if (ch == "\n") {
+            line = line + 1;
+            index = index + 1;
+            continue;
+        }
+        if (ch == " " || ch == "\t" || ch == "\r") {
+            index = index + 1;
+            continue;
+        }
+        if (ch == "/" && index + 1 < chars.len() && chars[index + 1] == "/") {
+            while (index < chars.len() && chars[index] != "\n") {
+                index = index + 1;
+            }
+            continue;
+        }
+        if (ch == "/" && index + 1 < chars.len() && chars[index + 1] == "*") {
+            index = index + 2;
+            let start: Int = line;
+            var closed = false;
+            while (!closed) {
+                if (index + 1 >= chars.len()) {
+                    return err(Error::new(source + ": line " + start.to_string()
+                        + ": unterminated block comment"));
+                }
+                if (chars[index] == "*" && chars[index + 1] == "/") {
+                    index = index + 2;
+                    closed = true;
+                } else {
+                    if (chars[index] == "\n") {
+                        line = line + 1;
+                    }
+                    index = index + 1;
+                }
+            }
+            continue;
+        }
+        if (ch == "{") {
+            tokens.push(res_token(RES_TK_LBRACE, "", 0, line));
+            index = index + 1;
+            continue;
+        }
+        if (ch == "}") {
+            tokens.push(res_token(RES_TK_RBRACE, "", 0, line));
+            index = index + 1;
+            continue;
+        }
+        if (ch == ",") {
+            tokens.push(res_token(RES_TK_COMMA, "", 0, line));
+            index = index + 1;
+            continue;
+        }
+        if (ch == "\"") {
+            let start: Int = line;
+            index = index + 1;
+            var value = "";
+            var done = false;
+            while (!done) {
+                if (index >= chars.len()) {
+                    return err(Error::new(source + ": line " + start.to_string()
+                        + ": unterminated string"));
+                }
+                let next = chars[index];
+                if (next == "\"") {
+                    index = index + 1;
+                    done = true;
+                } else if (next == "\\") {
+                    index = index + 1;
+                    if (index >= chars.len()) {
+                        return err(Error::new(source + ": line " + start.to_string()
+                            + ": unterminated string"));
+                    }
+                    let escaped = chars[index];
+                    if (escaped == "n") {
+                        value = value + "\n";
+                    } else if (escaped == "r") {
+                        value = value + "\r";
+                    } else if (escaped == "t") {
+                        value = value + "\t";
+                    } else if (escaped == "\"") {
+                        value = value + "\"";
+                    } else if (escaped == "\\") {
+                        value = value + "\\";
+                    } else {
+                        value = value + "\\" + escaped;
+                    }
+                    index = index + 1;
+                } else if (next == "\n") {
+                    return err(Error::new(source + ": line " + start.to_string()
+                        + ": unterminated string"));
+                } else {
+                    value = value + next;
+                    index = index + 1;
+                }
+            }
+            tokens.push(res_token(RES_TK_STRING, value, 0, line));
+            continue;
+        }
+        if (res_is_digit(ch)) {
+            var value = 0;
+            if (ch == "0" && index + 1 < chars.len()
+                && (chars[index + 1] == "x" || chars[index + 1] == "X")) {
+                index = index + 2;
+                var digits = "";
+                while (index < chars.len() && res_is_hex_digit(chars[index])) {
+                    digits = digits + chars[index];
+                    index = index + 1;
+                }
+                if (digits == "") {
+                    return err(Error::new(source + ": line " + line.to_string()
+                        + ": malformed hexadecimal number"));
+                }
+                var d = 0;
+                while (d < digits.len()) {
+                    value = value * 16 + res_hex_value(string::byte_slice(digits, d, d + 1));
+                    d = d + 1;
+                }
+            } else {
+                var digits = "";
+                while (index < chars.len() && res_is_digit(chars[index])) {
+                    digits = digits + chars[index];
+                    index = index + 1;
+                }
+                var d = 0;
+                while (d < digits.len()) {
+                    value = value * 10 + (string::byte_at(digits, d) - 48);
+                    d = d + 1;
+                }
+            }
+            if (index < chars.len() && (chars[index] == "L" || chars[index] == "l")) {
+                index = index + 1;
+            }
+            tokens.push(res_token(RES_TK_NUMBER, "", value, line));
+            continue;
+        }
+        if (res_is_alpha(ch)) {
+            var text_part = "";
+            while (index < chars.len() && res_is_alnum(chars[index])) {
+                text_part = text_part + chars[index];
+                index = index + 1;
+            }
+            tokens.push(res_token(RES_TK_IDENT, text_part, 0, line));
+            continue;
+        }
+        return err(Error::new(source + ": line " + line.to_string()
+            + ": unexpected character `" + ch + "`"));
+    }
+    tokens.push(res_token(RES_TK_EOF, "", 0, line));
+    return ok(tokens);
+}
+
+// ---------------------------------------------------------------------------
+// Parser
+// ---------------------------------------------------------------------------
+
+pub struct ResIconDecl {
+    pub var id: Int,
+    pub var path: String,
+    pub var line: Int,
+}
+
+pub struct ResStringTable {
+    pub var key: String,
+    pub var keys: [String],
+    pub var values: [String],
+}
+
+pub struct ResVersionDecl {
+    pub var id: Int,
+    pub var fv0: Int,
+    pub var fv1: Int,
+    pub var fv2: Int,
+    pub var fv3: Int,
+    pub var pv0: Int,
+    pub var pv1: Int,
+    pub var pv2: Int,
+    pub var pv3: Int,
+    pub var flags_mask: Int,
+    pub var flags: Int,
+    pub var file_os: Int,
+    pub var file_type: Int,
+    pub var file_sub_type: Int,
+    pub var tables: [ResStringTable],
+    pub var trans_langs: [Int],
+    pub var trans_codepages: [Int],
+}
+
+pub struct ResSpec {
+    pub var icons: [ResIconDecl],
+    pub var has_version: Bool,
+    pub var version: ResVersionDecl,
+}
+
+fn res_version_new(id: Int) -> ResVersionDecl {
+    var empty: [ResStringTable] = [];
+    var langs: [Int] = [];
+    var codepages: [Int] = [];
+    return ResVersionDecl {
+        id: id,
+        fv0: 0,
+        fv1: 0,
+        fv2: 0,
+        fv3: 0,
+        pv0: 0,
+        pv1: 0,
+        pv2: 0,
+        pv3: 0,
+        flags_mask: 63,
+        flags: 0,
+        file_os: 262148,
+        file_type: 1,
+        file_sub_type: 0,
+        tables: empty,
+        trans_langs: langs,
+        trans_codepages: codepages,
+    };
+}
+
+fn res_version_language(version: ResVersionDecl) -> Int {
+    if (version.trans_langs.len() == 0) {
+        return RES_DEFAULT_LANGUAGE;
+    }
+    return version.trans_langs[0];
+}
+
+struct ResParser {
+    pub var tokens: [ResToken],
+    pub var position: Int,
+    pub var source: String,
+}
+
+struct ResIdent {
+    pub var name: String,
+    pub var line: Int,
+}
+
+fn res_error_at(p: &var ResParser, line: Int, message: String) -> Error {
+    return Error::new(p.source + ": line " + line.to_string() + ": " + message);
+}
+
+fn res_peek(p: &var ResParser) -> ResToken {
+    return p.tokens[p.position];
+}
+
+fn res_current_line(p: &var ResParser) -> Int {
+    return res_peek(p).line;
+}
+
+fn res_advance(p: &var ResParser) -> ResToken {
+    let token = p.tokens[p.position];
+    if (p.position + 1 < p.tokens.len()) {
+        p.position = p.position + 1;
+    }
+    return token;
+}
+
+fn res_at_eof(p: &var ResParser) -> Bool {
+    return res_peek(p).kind == RES_TK_EOF;
+}
+
+fn res_at_ident(p: &var ResParser, expected: String) -> Bool {
+    let token = res_peek(p);
+    if (token.kind != RES_TK_IDENT) {
+        return false;
+    }
+    return token.text.to_upper() == expected.to_upper();
+}
+
+fn res_expect_ident(p: &var ResParser) -> Result<ResIdent, Error> {
+    let line = res_current_line(p);
+    let token = res_advance(p);
+    if (token.kind != RES_TK_IDENT) {
+        return err(res_error_at(p, line, "expected an identifier"));
+    }
+    return ok(ResIdent { name: token.text, line: line });
+}
+
+fn res_expect_keyword(p: &var ResParser, keyword: String) -> Result<Unit, Error> {
+    let line = res_current_line(p);
+    if (res_at_ident(p, keyword)) {
+        res_advance(p);
+        return ok(());
+    }
+    return err(res_error_at(p, line, "expected `" + keyword + "`"));
+}
+
+fn res_expect_number(p: &var ResParser) -> Result<Int, Error> {
+    let line = res_current_line(p);
+    let token = res_advance(p);
+    if (token.kind != RES_TK_NUMBER) {
+        return err(res_error_at(p, line, "expected a number"));
+    }
+    return ok(token.number);
+}
+
+fn res_expect_string(p: &var ResParser) -> Result<String, Error> {
+    let line = res_current_line(p);
+    let token = res_advance(p);
+    if (token.kind != RES_TK_STRING) {
+        return err(res_error_at(p, line, "expected a quoted string"));
+    }
+    return ok(token.text);
+}
+
+fn res_expect_comma(p: &var ResParser) -> Result<Unit, Error> {
+    let line = res_current_line(p);
+    let token = res_advance(p);
+    if (token.kind != RES_TK_COMMA) {
+        return err(res_error_at(p, line, "expected `,`"));
+    }
+    return ok(());
+}
+
+fn res_parse_quad(p: &var ResParser) -> Result<[Int], Error> {
+    var values: [Int] = [];
+    var index = 0;
+    while (index < 4) {
+        if (index > 0) {
+            res_expect_comma(p)?;
+        }
+        let line = res_current_line(p);
+        let value = res_expect_number(p)?;
+        if (value > 65535) {
+            return err(res_error_at(p, line, "version component exceeds 65535"));
+        }
+        values.push(value);
+        index = index + 1;
+    }
+    return ok(values);
+}
+
+fn res_parse_var_file_info(p: &var ResParser, version: &var ResVersionDecl) -> Result<Unit, Error> {
+    while (true) {
+        if (res_at_ident(p, "END")) {
+            res_advance(p);
+            return ok(());
+        }
+        let ident = res_expect_ident(p)?;
+        if (ident.name.to_upper() != "VALUE") {
+            return err(res_error_at(p, ident.line, "expected `VALUE` in VarFileInfo"));
+        }
+        let name = res_expect_string(p)?;
+        if (name.to_upper() != "TRANSLATION") {
+            return err(res_error_at(p, ident.line,
+                "unsupported VarFileInfo value `" + name + "`"));
+        }
+        var numbers: [Int] = [];
+        while (res_peek(p).kind == RES_TK_COMMA) {
+            res_advance(p);
+            let number = res_expect_number(p)?;
+            numbers.push(number);
+        }
+        if (numbers.len() == 0 || numbers.len() % 2 != 0) {
+            return err(res_error_at(p, ident.line,
+                "Translation requires language/codepage pairs"));
+        }
+        var i = 0;
+        while (i + 1 < numbers.len()) {
+            let language = numbers[i];
+            let codepage = numbers[i + 1];
+            if (language > 65535 || codepage > 65535) {
+                return err(res_error_at(p, ident.line, "Translation values exceed 65535"));
+            }
+            version.trans_langs.push(language);
+            version.trans_codepages.push(codepage);
+            i = i + 2;
+        }
+    }
+    return ok(());
+}
+
+fn res_parse_string_file_info(
+    p: &var ResParser,
+    version: &var ResVersionDecl,
+) -> Result<Unit, Error> {
+    while (true) {
+        if (res_at_ident(p, "END")) {
+            res_advance(p);
+            return ok(());
+        }
+        let ident = res_expect_ident(p)?;
+        if (ident.name.to_upper() != "BLOCK") {
+            return err(res_error_at(p, ident.line, "expected a StringFileInfo table BLOCK"));
+        }
+        let key = res_expect_string(p)?;
+        res_expect_keyword(p, "BEGIN")?;
+        var keys: [String] = [];
+        var values: [String] = [];
+        var done = false;
+        while (!done) {
+            if (res_at_ident(p, "END")) {
+                res_advance(p);
+                done = true;
+            } else {
+                let value_ident = res_expect_ident(p)?;
+                if (value_ident.name.to_upper() != "VALUE") {
+                    return err(res_error_at(p, value_ident.line,
+                        "expected `VALUE` in a string table"));
+                }
+                let name = res_expect_string(p)?;
+                res_expect_comma(p)?;
+                let value = res_expect_string(p)?;
+                keys.push(name);
+                values.push(value);
+            }
+        }
+        version.tables.push(ResStringTable { key: key, keys: keys, values: values });
+    }
+    return ok(());
+}
+
+fn res_parse_version_body(p: &var ResParser, version: &var ResVersionDecl) -> Result<Unit, Error> {
+    while (true) {
+        if (res_at_ident(p, "END")) {
+            res_advance(p);
+            return ok(());
+        }
+        let ident = res_expect_ident(p)?;
+        if (ident.name.to_upper() != "BLOCK") {
+            return err(res_error_at(p, ident.line,
+                "expected `BLOCK`, found `" + ident.name + "`"));
+        }
+        let name = res_expect_string(p)?;
+        res_expect_keyword(p, "BEGIN")?;
+        let upper = name.to_upper();
+        if (upper == "STRINGFILEINFO") {
+            res_parse_string_file_info(p, version)?;
+        } else if (upper == "VARFILEINFO") {
+            res_parse_var_file_info(p, version)?;
+        } else {
+            return err(res_error_at(p, ident.line,
+                "unsupported VERSIONINFO block `" + name + "`"));
+        }
+    }
+    return ok(());
+}
+
+fn res_parse_version(p: &var ResParser, id: Int) -> Result<ResVersionDecl, Error> {
+    var version = res_version_new(id);
+    while (true) {
+        let line = res_current_line(p);
+        let ident = res_expect_ident(p)?;
+        let name = ident.name.to_upper();
+        if (name == "FILEVERSION") {
+            let quad = res_parse_quad(p)?;
+            version.fv0 = quad[0];
+            version.fv1 = quad[1];
+            version.fv2 = quad[2];
+            version.fv3 = quad[3];
+        } else if (name == "PRODUCTVERSION") {
+            let quad = res_parse_quad(p)?;
+            version.pv0 = quad[0];
+            version.pv1 = quad[1];
+            version.pv2 = quad[2];
+            version.pv3 = quad[3];
+        } else if (name == "FILEFLAGSMASK") {
+            version.flags_mask = res_expect_number(p)?;
+        } else if (name == "FILEFLAGS") {
+            version.flags = res_expect_number(p)?;
+        } else if (name == "FILEOS") {
+            version.file_os = res_expect_number(p)?;
+        } else if (name == "FILETYPE") {
+            version.file_type = res_expect_number(p)?;
+        } else if (name == "FILESUBTYPE") {
+            version.file_sub_type = res_expect_number(p)?;
+        } else if (name == "BEGIN") {
+            res_parse_version_body(p, &var version)?;
+            return ok(version);
+        } else {
+            return err(res_error_at(p, line,
+                "unexpected VERSIONINFO field `" + ident.name.to_upper() + "`"));
+        }
+    }
+    return ok(version);
+}
+
+pub struct ResScript {
+    pub var icons: [ResIconDecl],
+    pub var has_version: Bool,
+    pub var version: ResVersionDecl,
+}
+
+fn res_parse_script(text: String, source: String) -> Result<ResScript, Error> {
+    let tokens = res_lex(text, source)?;
+    var parser = ResParser { tokens: tokens, position: 0, source: source };
+    var icons: [ResIconDecl] = [];
+    var has_version = false;
+    var version = res_version_new(0);
+    while (!res_at_eof(&var parser)) {
+        let id_line = res_current_line(&var parser);
+        let token = res_advance(&var parser);
+        if (token.kind != RES_TK_NUMBER) {
+            return err(res_error_at(&var parser, id_line, "expected a numeric resource identifier"));
+        }
+        let id = token.number;
+        let ident = res_expect_ident(&var parser)?;
+        let upper = ident.name.to_upper();
+        if (upper == "ICON") {
+            let path = res_expect_string(&var parser)?;
+            icons.push(ResIconDecl { id: id, path: path, line: ident.line });
+        } else if (upper == "VERSIONINFO") {
+            if (has_version) {
+                return err(res_error_at(&var parser, ident.line, "duplicate VERSIONINFO block"));
+            }
+            version = res_parse_version(&var parser, id)?;
+            has_version = true;
+        } else {
+            return err(res_error_at(&var parser, ident.line,
+                "unsupported resource type `" + upper
+                + "`; only ICON and VERSIONINFO are supported"));
+        }
+    }
+    if (icons.len() == 0 && !has_version) {
+        return err(Error::new(source + ": no resources found"));
+    }
+    return ok(ResScript { icons: icons, has_version: has_version, version: version });
+}
+
+// ---------------------------------------------------------------------------
+// ICO parsing
+// ---------------------------------------------------------------------------
+
+pub struct ResIconImage {
+    pub var width: Int,
+    pub var height: Int,
+    pub var color_count: Int,
+    pub var planes: Int,
+    pub var bit_count: Int,
+    pub var data: [UInt8],
+}
+
+fn res_rd_u16(bytes: [UInt8], offset: Int) -> Int {
+    if (offset < 0 || offset + 2 > bytes.len()) {
+        return -1;
+    }
+    return (bytes[offset] as Int) + (bytes[offset + 1] as Int) * 256;
+}
+
+fn res_rd_u32(bytes: [UInt8], offset: Int) -> Int {
+    if (offset < 0 || offset + 4 > bytes.len()) {
+        return 0;
+    }
+    return (bytes[offset] as Int) + (bytes[offset + 1] as Int) * 256
+        + (bytes[offset + 2] as Int) * 65536 + (bytes[offset + 3] as Int) * 16777216;
+}
+
+fn res_parse_ico(bytes: [UInt8], path: String) -> Result<[ResIconImage], Error> {
+    if (bytes.len() < 6) {
+        return err(Error::new(path + ": malformed icon: truncated ICONDIR header"));
+    }
+    let reserved = res_rd_u16(bytes, 0);
+    let kind = res_rd_u16(bytes, 2);
+    let count = res_rd_u16(bytes, 4);
+    if (reserved != 0 || kind != 1) {
+        return err(Error::new(path + ": malformed icon: not a Windows icon file"));
+    }
+    if (count <= 0) {
+        return err(Error::new(path + ": malformed icon: icon contains no images"));
+    }
+    let table_end = 6 + count * 16;
+    if (bytes.len() < table_end) {
+        return err(Error::new(path + ": malformed icon: truncated ICONDIR entries"));
+    }
+    var images: [ResIconImage] = [];
+    var index = 0;
+    while (index < count) {
+        let base = 6 + index * 16;
+        let width = bytes[base] as Int;
+        let height = bytes[base + 1] as Int;
+        let color_count = bytes[base + 2] as Int;
+        var planes = res_rd_u16(bytes, base + 4);
+        if (planes < 0) {
+            planes = 0;
+        }
+        var bit_count = res_rd_u16(bytes, base + 6);
+        if (bit_count < 0) {
+            bit_count = 0;
+        }
+        let size = res_rd_u32(bytes, base + 8);
+        let offset = res_rd_u32(bytes, base + 12);
+        if (size == 0 || offset + size > bytes.len() || offset + size < offset) {
+            return err(Error::new(path + ": malformed icon: icon image outside file bounds"));
+        }
+        let data = objr::obj_slice(bytes, offset, size);
+        images.push(ResIconImage {
+            width: width,
+            height: height,
+            color_count: color_count,
+            planes: planes,
+            bit_count: bit_count,
+            data: data,
+        });
+        index = index + 1;
+    }
+    return ok(images);
+}
+
+// ---------------------------------------------------------------------------
+// Resource assembly
+// ---------------------------------------------------------------------------
+
+fn res_char_scalar(ch: String) -> Int {
+    let length = ch.len();
+    if (length <= 0) {
+        return -1;
+    }
+    let b0: Int = string::byte_at(ch, 0);
+    if (b0 < 128) {
+        return b0;
+    }
+    if (b0 >= 192 && b0 < 224 && length >= 2) {
+        let b1: Int = string::byte_at(ch, 1);
+        return ((b0 & 31) << 6) | (b1 & 63);
+    }
+    if (b0 >= 224 && b0 < 240 && length >= 3) {
+        let b1: Int = string::byte_at(ch, 1);
+        let b2: Int = string::byte_at(ch, 2);
+        return ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63);
+    }
+    if (b0 >= 240 && b0 < 248 && length >= 4) {
+        let b1: Int = string::byte_at(ch, 1);
+        let b2: Int = string::byte_at(ch, 2);
+        let b3: Int = string::byte_at(ch, 3);
+        return ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63);
+    }
+    return -1;
+}
+
+fn res_utf16(value: String) -> [UInt8] {
+    var out: [UInt8] = [];
+    let chars = value.chars();
+    var i = 0;
+    while (i < chars.len()) {
+        var scalar = res_char_scalar(chars[i]);
+        if (scalar < 0) {
+            scalar = 65533;
+        }
+        if (scalar >= 65536) {
+            let adjusted = scalar - 65536;
+            let high = 55296 + (adjusted >> 10);
+            let low = 56320 + (adjusted & 1023);
+            objs::push_u16(&var out, high);
+            objs::push_u16(&var out, low);
+        } else {
+            objs::push_u16(&var out, scalar);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn res_utf16_units(value: String) -> Int {
+    var units = 0;
+    let chars = value.chars();
+    var i = 0;
+    while (i < chars.len()) {
+        var scalar = res_char_scalar(chars[i]);
+        if (scalar < 0) {
+            scalar = 65533;
+        }
+        if (scalar >= 65536) {
+            units = units + 2;
+        } else {
+            units = units + 1;
+        }
+        i = i + 1;
+    }
+    return units;
+}
+
+fn res_align4(value: Int) -> Int {
+    return (value + 3) & (0 - 4);
+}
+
+fn res_pad_block_body(body: &var [UInt8]) -> Unit {
+    while ((6 + body.len()) % 4 != 0) {
+        body.push(0 as UInt8);
+    }
+    return;
+}
+
+fn res_append_bytes(out: &var [UInt8], data: [UInt8]) -> Unit {
+    var i = 0;
+    while (i < data.len()) {
+        out.push(data[i]);
+        i = i + 1;
+    }
+    return;
+}
+
+/// Build one DWORD-aligned `VS_VERSIONINFO`-style block.
+fn res_version_block(
+    key: String,
+    value_length: Int,
+    value_type: Int,
+    value: [UInt8],
+    children: [[UInt8]],
+) -> Result<[UInt8], Error> {
+    var body: [UInt8] = [];
+    let key_units = res_utf16(key);
+    res_append_bytes(&var body, key_units);
+    objs::push_u16(&var body, 0);
+    res_pad_block_body(&var body);
+    res_append_bytes(&var body, value);
+    res_pad_block_body(&var body);
+    var c = 0;
+    while (c < children.len()) {
+        res_append_bytes(&var body, children[c]);
+        c = c + 1;
+    }
+    res_pad_block_body(&var body);
+    let total = 6 + body.len();
+    if (total > 65535) {
+        return err(Error::new("version resource block exceeds 65535 bytes"));
+    }
+    var out: [UInt8] = [];
+    objs::push_u16(&var out, total);
+    objs::push_u16(&var out, value_length);
+    objs::push_u16(&var out, value_type);
+    res_append_bytes(&var out, body);
+    return ok(out);
+}
+
+fn res_fixed_file_info(version: ResVersionDecl) -> [UInt8] {
+    var info: [UInt8] = [];
+    objs::push_u32(&var info, 0xFEEF04BD);
+    objs::push_u32(&var info, 65536);
+    objs::push_u32(&var info, (version.fv0 << 16) | version.fv1);
+    objs::push_u32(&var info, (version.fv2 << 16) | version.fv3);
+    objs::push_u32(&var info, (version.pv0 << 16) | version.pv1);
+    objs::push_u32(&var info, (version.pv2 << 16) | version.pv3);
+    objs::push_u32(&var info, version.flags_mask);
+    objs::push_u32(&var info, version.flags);
+    objs::push_u32(&var info, version.file_os);
+    objs::push_u32(&var info, version.file_type);
+    objs::push_u32(&var info, version.file_sub_type);
+    objs::push_u32(&var info, 0);
+    objs::push_u32(&var info, 0);
+    return info;
+}
+
+fn res_build_version_resource(version: ResVersionDecl) -> Result<[UInt8], Error> {
+    var tables: [[UInt8]] = [];
+    var t = 0;
+    while (t < version.tables.len()) {
+        let table = version.tables[t];
+        var values: [[UInt8]] = [];
+        var v = 0;
+        while (v < table.values.len()) {
+            let value = table.values[v];
+            let units = res_utf16_units(value) + 1;
+            if (units > 65535) {
+                return err(Error::new("version string exceeds 65534 UTF-16 units"));
+            }
+            var data = res_utf16(value);
+            objs::push_u16(&var data, 0);
+            var no_children: [[UInt8]] = [];
+            let block = res_version_block(table.keys[v], units, 1, data, no_children)?;
+            values.push(block);
+            v = v + 1;
+        }
+        var no_value: [UInt8] = [];
+        let table_block = res_version_block(table.key, 0, 1, no_value, values)?;
+        tables.push(table_block);
+        t = t + 1;
+    }
+    var no_value: [UInt8] = [];
+    let string_file_info = res_version_block("StringFileInfo", 0, 1, no_value, tables)?;
+    var children: [[UInt8]] = [];
+    children.push(string_file_info);
+    if (version.trans_langs.len() > 0) {
+        var translation: [UInt8] = [];
+        var tr = 0;
+        while (tr < version.trans_langs.len()) {
+            objs::push_u16(&var translation, version.trans_langs[tr]);
+            objs::push_u16(&var translation, version.trans_codepages[tr]);
+            tr = tr + 1;
+        }
+        var no_children: [[UInt8]] = [];
+        let var_block = res_version_block("Translation", translation.len(), 0,
+            translation, no_children)?;
+        var var_children: [[UInt8]] = [];
+        var_children.push(var_block);
+        let var_file_info = res_version_block("VarFileInfo", 0, 1, no_value, var_children)?;
+        children.push(var_file_info);
+    }
+    let fixed = res_fixed_file_info(version);
+    return res_version_block("VS_VERSION_INFO", fixed.len(), 0, fixed, children);
+}
+
+fn res_build_group_icon(images: [ResIconImage], ids: [Int]) -> [UInt8] {
+    var out: [UInt8] = [];
+    objs::push_u16(&var out, 0);
+    objs::push_u16(&var out, 1);
+    objs::push_u16(&var out, images.len());
+    var i = 0;
+    while (i < images.len()) {
+        let image = images[i];
+        out.push(image.width as UInt8);
+        out.push(image.height as UInt8);
+        out.push(image.color_count as UInt8);
+        out.push(0 as UInt8);
+        objs::push_u16(&var out, image.planes);
+        objs::push_u16(&var out, image.bit_count);
+        objs::push_u32(&var out, image.data.len());
+        objs::push_u16(&var out, ids[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+struct ResNameNode {
+    pub var id: Int,
+    pub var data: [UInt8],
+}
+
+struct ResTypeNode {
+    pub var id: Int,
+    pub var names: [ResNameNode],
+}
+
+fn res_resolve_icon_path(value: String, script_dir: String) -> String {
+    var absolute = false;
+    if (value.starts_with("/")) {
+        absolute = true;
+    }
+    if (value.len() >= 2 && string::byte_at(value, 1) == 58) {
+        absolute = true;
+    }
+    if (absolute) {
+        if (fs::exists(value) && !fs::is_dir(value)) {
+            return value;
+        }
+        return "";
+    }
+    if (fs::exists(value) && !fs::is_dir(value)) {
+        return value;
+    }
+    if (script_dir != "" && script_dir != ".") {
+        let candidate = path::join(script_dir, value);
+        if (fs::exists(candidate) && !fs::is_dir(candidate)) {
+            return candidate;
+        }
+    }
+    return "";
+}
+
+/// One resource directory entry; `kind` 0 = subdirectory, 1 = data entry.
+struct ResDirEntry {
+    pub var id: Int,
+    pub var kind: Int,
+    pub var index: Int,
+}
+
+struct ResDir {
+    pub var entries: [ResDirEntry],
+}
+
+fn res_dir_new() -> ResDir {
+    var entries: [ResDirEntry] = [];
+    return ResDir { entries: entries };
+}
+
+fn res_dir_entry(id: Int, kind: Int, index: Int) -> ResDirEntry {
+    return ResDirEntry { id: id, kind: kind, index: index };
+}
+
+struct ResSectionResult {
+    pub var section: [UInt8],
+    pub var reloc_offsets: [Int],
+    pub var reloc_addends: [Int],
+}
+
+fn res_push_u16_at(buffer: &var [UInt8], at: Int, value: Int) -> Unit {
+    buffer.set(at, (value & 255) as UInt8);
+    buffer.set(at + 1, ((value >> 8) & 255) as UInt8);
+    return;
+}
+
+fn res_push_u32_at(buffer: &var [UInt8], at: Int, value: Int) -> Unit {
+    buffer.set(at, (value & 255) as UInt8);
+    buffer.set(at + 1, ((value >> 8) & 255) as UInt8);
+    buffer.set(at + 2, ((value >> 16) & 255) as UInt8);
+    buffer.set(at + 3, ((value >> 24) & 255) as UInt8);
+    return;
+}
+
+fn res_serialize_resource_section(
+    types: [ResTypeNode],
+    language: Int,
+) -> Result<ResSectionResult, Error> {
+    var directories: [ResDir] = [];
+    directories.push(res_dir_new());
+    var data: [[UInt8]] = [];
+    var type_entries: [ResDirEntry] = [];
+    var ti = 0;
+    while (ti < types.len()) {
+        let entry = types[ti];
+        let type_directory = directories.len();
+        directories.push(res_dir_new());
+        type_entries.push(res_dir_entry(entry.id, 0, type_directory));
+        var name_entries: [ResDirEntry] = [];
+        var ni = 0;
+        while (ni < entry.names.len()) {
+            let name = entry.names[ni];
+            let name_directory = directories.len();
+            directories.push(res_dir_new());
+            name_entries.push(res_dir_entry(name.id, 0, name_directory));
+            let data_index = data.len();
+            data.push(name.data);
+            var name_dir = directories[name_directory];
+            name_dir.entries.push(res_dir_entry(language, 1, data_index));
+            directories[name_directory] = name_dir;
+            ni = ni + 1;
+        }
+        var type_dir = directories[type_directory];
+        type_dir.entries = name_entries;
+        directories[type_directory] = type_dir;
+        ti = ti + 1;
+    }
+    var root_dir = directories[0];
+    root_dir.entries = type_entries;
+    directories[0] = root_dir;
+
+    var directory_offsets: [Int] = [];
+    var cursor = 0;
+    var di = 0;
+    while (di < directories.len()) {
+        directory_offsets.push(cursor);
+        cursor = cursor + 16 + 8 * directories[di].entries.len();
+        di = di + 1;
+    }
+    let data_entry_start = cursor;
+    cursor = cursor + 16 * data.len();
+    var raw_offsets: [Int] = [];
+    var bi = 0;
+    while (bi < data.len()) {
+        cursor = res_align4(cursor);
+        raw_offsets.push(cursor);
+        cursor = cursor + data[bi].len();
+        bi = bi + 1;
+    }
+
+    var section: [UInt8] = [];
+    var z = 0;
+    while (z < cursor) {
+        section.push(0 as UInt8);
+        z = z + 1;
+    }
+    di = 0;
+    while (di < directories.len()) {
+        let base = directory_offsets[di];
+        res_push_u16_at(&var section, base + 12, 0);
+        res_push_u16_at(&var section, base + 14, directories[di].entries.len());
+        var position = 0;
+        while (position < directories[di].entries.len()) {
+            let item = directories[di].entries[position];
+            let at = base + 16 + position * 8;
+            res_push_u32_at(&var section, at, item.id);
+            var value = 0;
+            if (item.kind == 0) {
+                value = 2147483648 + directory_offsets[item.index];
+            } else {
+                value = data_entry_start + 16 * item.index;
+            }
+            res_push_u32_at(&var section, at + 4, value);
+            position = position + 1;
+        }
+        di = di + 1;
+    }
+    bi = 0;
+    while (bi < data.len()) {
+        let at = data_entry_start + 16 * bi;
+        res_push_u32_at(&var section, at, 0);
+        res_push_u32_at(&var section, at + 4, data[bi].len());
+        res_push_u32_at(&var section, at + 8, 0);
+        res_push_u32_at(&var section, at + 12, 0);
+        let start = raw_offsets[bi];
+        var p = 0;
+        while (p < data[bi].len()) {
+            section.set(start + p, data[bi][p]);
+            p = p + 1;
+        }
+        bi = bi + 1;
+    }
+    var reloc_offsets: [Int] = [];
+    var reloc_addends: [Int] = [];
+    bi = 0;
+    while (bi < raw_offsets.len()) {
+        reloc_offsets.push(data_entry_start + 16 * bi);
+        reloc_addends.push(raw_offsets[bi]);
+        bi = bi + 1;
+    }
+    return ok(ResSectionResult {
+        section: section,
+        reloc_offsets: reloc_offsets,
+        reloc_addends: reloc_addends,
+    });
+}
+
+fn res_build_object(spec: ResScript, script_dir: String) -> Result<[UInt8], Error> {
+    var language: Int = RES_DEFAULT_LANGUAGE;
+    if (spec.has_version) {
+        language = res_version_language(spec.version);
+    }
+
+    var types: [ResTypeNode] = [];
+    var icon_names: [ResNameNode] = [];
+    var group_names: [ResNameNode] = [];
+    var next_icon_id = 1;
+
+    var di = 0;
+    while (di < spec.icons.len()) {
+        let declaration = spec.icons[di];
+        let resolved = res_resolve_icon_path(declaration.path, script_dir);
+        if (resolved == "") {
+            return err(Error::new("line " + declaration.line.to_string()
+                + ": icon file not found: " + declaration.path));
+        }
+        var raw = "";
+        match (fs::read_text(resolved)) {
+            case ok(text) => { raw = text; }
+            case err(error) => {
+                return err(Error::new("cannot read " + resolved + ": " + error.message));
+            }
+        }
+        let bytes = objr::obj_bytes_of_text(raw);
+        let images = res_parse_ico(bytes, resolved)?;
+        var ids: [Int] = [];
+        var ii = 0;
+        while (ii < images.len()) {
+            ids.push(next_icon_id);
+            next_icon_id = next_icon_id + 1;
+            ii = ii + 1;
+        }
+        ii = 0;
+        while (ii < images.len()) {
+            icon_names.push(ResNameNode { id: ids[ii], data: images[ii].data });
+            ii = ii + 1;
+        }
+        group_names.push(ResNameNode {
+            id: declaration.id,
+            data: res_build_group_icon(images, ids),
+        });
+        di = di + 1;
+    }
+
+    if (icon_names.len() > 0) {
+        types.push(ResTypeNode { id: 3, names: icon_names });
+        types.push(ResTypeNode { id: 14, names: group_names });
+    }
+    if (spec.has_version) {
+        var version_names: [ResNameNode] = [];
+        version_names.push(ResNameNode {
+            id: spec.version.id,
+            data: res_build_version_resource(spec.version)?,
+        });
+        types.push(ResTypeNode { id: 16, names: version_names });
+    }
+
+    // Sort types by id and names by id (deterministic ordering).
+    var a = 1;
+    while (a < types.len()) {
+        let key = types[a];
+        var b = a - 1;
+        while (b >= 0 && types[b].id > key.id) {
+            types[b + 1] = types[b];
+            b = b - 1;
+        }
+        types[b + 1] = key;
+        a = a + 1;
+    }
+    var ti = 0;
+    while (ti < types.len()) {
+        var node = types[ti];
+        var names = node.names;
+        a = 1;
+        while (a < names.len()) {
+            let key = names[a];
+            var b = a - 1;
+            while (b >= 0 && names[b].id > key.id) {
+                names[b + 1] = names[b];
+                b = b - 1;
+            }
+            names[b + 1] = key;
+            a = a + 1;
+        }
+        node.names = names;
+        types[ti] = node;
+        ti = ti + 1;
+    }
+
+    let result: ResSectionResult = res_serialize_resource_section(types, language)?;
+    var relocs: [encode::EncReloc] = [];
+    var r = 0;
+    while (r < result.reloc_offsets.len()) {
+        relocs.push(encode::EncReloc {
+            offset: result.reloc_offsets[r],
+            symbol: ".rsrc",
+            kind: encode::reloc_abs32nb(),
+            addend: result.reloc_addends[r],
+        });
+        r = r + 1;
+    }
+    let section_length: Int = result.section.len();
+    var sections: [encode::EncSection] = [];
+    sections.push(encode::EncSection {
+        name: ".rsrc",
+        kind: 9,
+        align: 4,
+        data: result.section,
+        relocs: relocs,
+    });
+    var symbols: [encode::EncSymbol] = [];
+    symbols.push(encode::EncSymbol {
+        name: ".rsrc",
+        section: 0,
+        value: 0,
+        size: section_length,
+        global: false,
+        function: false,
+        stack_size: 0,
+        prologue_size: 0,
+    });
+    var object = encode::EncObject { sections: sections, symbols: symbols, error: "" };
+    let written = objs::write_coff_object(&var object);
+    if (written.error != "") {
+        return err(Error::new(written.error));
+    }
+    return ok(written.bytes);
+}
+
+fn res_script_dir(input: String) -> String {
+    let parent = path::dirname(input);
+    return parent;
+}
+
+/// Parse an `.rc` script and encode it as COFF object bytes.
+pub fn res_compile_text(text: String, source: String, input_path: String) -> Result<[UInt8], Error> {
+    let spec = res_parse_script(text, source)?;
+    return res_build_object(spec, res_script_dir(input_path));
+}
+
+/// Compile an `.rc` script file into a COFF object file.
+pub fn res_compile_file(input: String, output: String) -> Result<Unit, Error> {
+    var raw = "";
+    match (fs::read_text(input)) {
+        case ok(text) => { raw = text; }
+        case err(error) => {
+            return err(Error::new("cannot read " + input + ": " + error.message));
+        }
+    }
+    let bytes = res_compile_text(raw, input, input)?;
+    match (fs::write_bytes(output, bytes)) {
+        case ok(_) => {}
+        case err(error) => {
+            return err(Error::new("cannot write " + output + ": " + error.message));
+        }
+    }
+    return ok(());
+}

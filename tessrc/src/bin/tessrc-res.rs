@@ -1,4 +1,4 @@
-//! `tess-res` — self-hosted Windows resource compiler (v0.5 M22L).
+//! `tessrc-res` — self-hosted Windows resource compiler (v0.5 M22L).
 //!
 //! Compiles the restricted `resources/tess.rc` subset (`ICON`, `VERSIONINFO`,
 //! `StringFileInfo`, `VarFileInfo`) into a COFF x64 object with a `.rsrc`
@@ -14,7 +14,7 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
-            eprintln!("tess-res: error: {message}");
+            eprintln!("tessrc-res: error: {message}");
             ExitCode::from(2)
         }
     }
@@ -53,7 +53,7 @@ fn run(args: &[String]) -> Result<u8, String> {
     }
 
     let input = input
-        .ok_or_else(|| "no input (usage: tess-res [-o <output.obj>] <script.rc>)".to_string())?;
+        .ok_or_else(|| "no input (usage: tessrc-res [-o <output.obj>] <script.rc>)".to_string())?;
     if !input.is_file() {
         return Err(format!("not a resource script: {}", input.display()));
     }
@@ -65,10 +65,10 @@ fn run(args: &[String]) -> Result<u8, String> {
 
 fn print_help() {
     println!(
-        "tess-res — Tess self-hosted Windows resource compiler (v0.5 M22L)
+        "tessrc-res — Tess self-hosted Windows resource compiler (v0.5 M22L)
 
          Usage:
-           tess-res [-o <output.obj>] <script.rc>
+           tessrc-res [-o <output.obj>] <script.rc>
 
          Options:
            -h, --help             Print this help

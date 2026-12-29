@@ -444,7 +444,7 @@ fn bootstrap_tessc(compiler: &Path, dir: &Path, args: &[&str]) -> Output {
     Command::new(compiler)
         .args(args)
         .current_dir(dir)
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_DIR", runtime_dir())
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()

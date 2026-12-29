@@ -1,7 +1,7 @@
 //! M22K integration tests: self-hosted Windows x64 PE32+ DLLs.
 //!
 //! The tests build COFF objects with the self-hosted assembler, link them with
-//! `tess-link`'s PE path in `--shared` mode and inspect the PE32+ image and its
+//! `tessrc-link`'s PE path in `--shared` mode and inspect the PE32+ image and its
 //! `.edata` export directory with a small in-test reader.
 
 #![cfg(target_arch = "x86_64")]

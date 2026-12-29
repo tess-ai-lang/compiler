@@ -450,7 +450,7 @@ fn bootstrap_standalone_tlb_matches_reference() {
     let boot_build = Command::new(compiler)
         .args(["build", "--plugin-mode=dynamic", "math/src/math.tess"])
         .current_dir(&boot_dir)
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_DIR", runtime_dir())
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
@@ -475,7 +475,7 @@ fn bootstrap_standalone_tlb_matches_reference() {
     for (dir, is_boot) in [(&ref_dir, false), (&boot_dir, true)] {
         let mut command = if is_boot {
             let mut boot = Command::new(compiler);
-            boot.env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+            boot.env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
                 .env("TESS_RUNTIME_DIR", runtime_dir())
                 .env("TESS_RUNTIME_ARCHIVE", runtime_archive());
             boot
@@ -541,7 +541,7 @@ fn bootstrap_static_tlb_build_unpacks_with_empty_path() {
     let standalone = Command::new(compiler)
         .args(["build", "--plugin-mode=dynamic", "math/src/math.tess"])
         .current_dir(&dir)
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_DIR", runtime_dir())
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
@@ -565,7 +565,7 @@ fn bootstrap_static_tlb_build_unpacks_with_empty_path() {
         .env("PATH", "")
         .env("TESS_AS", dir.join("missing-as"))
         .env("TESS_CC", dir.join("missing-cc"))
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_DIR", runtime_dir())
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
@@ -644,7 +644,7 @@ fn assert_host_prints_true(dir: &Path, output: &Output) {
 }
 
 /// v0.6.9: dynamic plugin builds must forward `extern [ "library" ] fn`
-/// declarations to `tess-link` for both `source` and `tlb` references.
+/// declarations to `tessrc-link` for both `source` and `tlb` references.
 #[test]
 fn dynamic_plugin_links_declared_extern_libraries() {
     if !native_backend_available() {
@@ -700,7 +700,7 @@ fn bootstrap_dynamic_plugin_links_declared_extern_libraries() {
         .arg("host/src/main.tess")
         .current_dir(&source_dir)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_DIR", runtime_dir())
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
@@ -713,7 +713,7 @@ fn bootstrap_dynamic_plugin_links_declared_extern_libraries() {
         .args(["build", "--plugin-mode=dynamic", "extprobe/src/extprobe.tess"])
         .current_dir(&tlb_dir)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_DIR", runtime_dir())
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
@@ -730,7 +730,7 @@ fn bootstrap_dynamic_plugin_links_declared_extern_libraries() {
         .arg("host/src/main.tess")
         .current_dir(&tlb_dir)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_DIR", runtime_dir())
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
@@ -769,7 +769,7 @@ fn bootstrap_static_rejects_dynamic_dependency() {
     let rejected = Command::new(compiler)
         .args(["build", "--plugin-mode=static", "host/src/main.tess", "-o", "host/app.exe"])
         .current_dir(&dir)
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_DIR", runtime_dir())
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
@@ -805,7 +805,7 @@ fn bootstrap_static_rejects_dynamic_dependency() {
     let rejected = Command::new(compiler)
         .args(["build", "--plugin-mode=static", "host/src/main.tess", "-o", "host/app.exe"])
         .current_dir(&dir)
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_DIR", runtime_dir())
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()

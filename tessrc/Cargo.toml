@@ -1,6 +1,6 @@
 [package]
 name = "tessrc"
-version = "0.6.23"
+version = "0.6.24"
 edition = "2021"
 build = "build.rs"
 default-run = "tessrc"
@@ -16,16 +16,16 @@ name = "tessrc"
 path = "src/main.rs"
 
 [[bin]]
-name = "tess-objdump"
-path = "src/bin/tess-objdump.rs"
+name = "tessrc-objdump"
+path = "src/bin/tessrc-objdump.rs"
 
 [[bin]]
-name = "tess-link"
-path = "src/bin/tess-link.rs"
+name = "tessrc-link"
+path = "src/bin/tessrc-link.rs"
 
 [[bin]]
-name = "tess-res"
-path = "src/bin/tess-res.rs"
+name = "tessrc-res"
+path = "src/bin/tessrc-res.rs"
 
 [dependencies]
 

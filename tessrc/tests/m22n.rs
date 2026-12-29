@@ -2,7 +2,7 @@
 //! path of `abi verify --library`.
 //!
 //! The tests generate the `math` cdylib manifest, synthesize a PE32+ DLL with
-//! the self-hosted assembler and `tess-link --shared` (an embedded ABI
+//! the self-hosted assembler and `tessrc-link --shared` (an embedded ABI
 //! manifest in `.rdata` plus the exported symbols in `.text`), then inspect it
 //! with `tessrc::obj::pe::read_dynamic` and the `tessrc abi verify --library`
 //! driver. Nothing is loaded or executed and no C compiler is involved.

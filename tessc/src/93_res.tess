@@ -1,0 +1,119 @@
+/// `tessc-res` — self-hosted Windows resource compiler, the Tess language
+/// implementation mirroring `tessrc/src/bin/tessrc-res.rs`.
+
+import "161_res.tess" as resx;
+import std::cli;
+import std::fs;
+import std::string;
+
+fn res_help() -> Unit {
+    print("tessc-res — Tess self-hosted Windows resource compiler (v0.5 M22L)\n");
+    print("\n");
+    print("Usage:\n");
+    print("  tessc-res [-o <output.obj>] <script.rc>\n");
+    print("\n");
+    print("Options:\n");
+    print("  -h, --help             Print this help\n");
+    print("  -o, --output <path>    Output COFF object (default `<script>.obj`)\n");
+    print("\n");
+    print("Supported resource statements:\n");
+    print("  <id> ICON \"path.ico\"\n");
+    print("  <id> VERSIONINFO ... (StringFileInfo, VarFileInfo)\n");
+    return;
+}
+
+fn res_output_default(input: String) -> String {
+    var sep = 0 - 1;
+    var i = 0;
+    while (i < input.len()) {
+        let byte = string::byte_at(input, i);
+        if (byte == 47 || byte == 92) {
+            sep = i;
+        }
+        i = i + 1;
+    }
+    var dot = 0 - 1;
+    i = input.len() - 1;
+    while (i > sep) {
+        if (string::byte_at(input, i) == 46) {
+            dot = i;
+            i = -1;
+        } else {
+            i = i - 1;
+        }
+    }
+    if (dot > sep && dot >= 0) {
+        return string::byte_slice(input, 0, dot) + ".obj";
+    }
+    return input + ".obj";
+}
+
+fn res_main_run(args: [String]) -> Int {
+    var output = "";
+    var input = "";
+    var have_input = false;
+    var index = 0;
+    while (index < args.len()) {
+        let arg = args[index];
+        if (arg == "-h" || arg == "--help") {
+            res_help();
+            return 0;
+        } else if (arg == "-o" || arg == "--output") {
+            index = index + 1;
+            if (index >= args.len()) {
+                eprintln("tessc-res: error: missing value for `-o/--output`");
+                return 2;
+            }
+            output = args[index];
+        } else if (arg.starts_with("--output=")) {
+            output = string::byte_slice(arg, 9, arg.len());
+        } else if (arg.starts_with("-")) {
+            eprintln("tessc-res: error: unknown option `" + arg + "`");
+            return 2;
+        } else {
+            if (have_input) {
+                eprintln("tessc-res: error: unexpected extra input `" + arg + "`");
+                return 2;
+            }
+            input = arg;
+            have_input = true;
+        }
+        index = index + 1;
+    }
+    if (!have_input) {
+        eprintln("tessc-res: error: no input (usage: tessc-res [-o <output.obj>] <script.rc>)");
+        return 2;
+    }
+    if (!fs::exists(input) || fs::is_dir(input)) {
+        eprintln("tessc-res: error: not a resource script: " + input);
+        return 2;
+    }
+    var target = output;
+    if (target == "") {
+        target = res_output_default(input);
+    }
+    match (resx::res_compile_file(input, target)) {
+        case ok(_) => {
+            print("emitted " + target + "\n");
+            return 0;
+        }
+        case err(error) => {
+            eprintln("tessc-res: error: " + error.message);
+            return 2;
+        }
+    }
+    return 0;
+}
+
+pub fn main() -> Unit {
+    let all = cli::args();
+    var args: [String] = [];
+    var i = 1;
+    while (i < all.len()) {
+        args.push(all[i]);
+        i = i + 1;
+    }
+    let code = res_main_run(args);
+    cli::exit(code);
+    return;
+}

@@ -1,0 +1,1965 @@
+/// Self-hosted ELF64 linker driver and image writer, mirroring
+/// `tessrc/src/link/mod.rs::link_elf` and `tessrc/src/link/elf.rs`.
+
+import "162_link_elf.tess" as lk;
+import "160_objread.tess" as objr;
+import "120_target.tess" as target;
+import std::fs;
+import std::string;
+
+pub struct LinkOutputSection {
+    pub var data: [UInt8],
+    pub var align: Int,
+    pub var vaddr: Int,
+    pub var offset: Int,
+}
+
+fn link_output_new() -> LinkOutputSection {
+    return LinkOutputSection { data: lk::link_zeros(0), align: 1, vaddr: 0, offset: 0 };
+}
+
+pub struct LinkExtraSection {
+    pub var name: String,
+    pub var align: Int,
+    pub var data: [UInt8],
+}
+
+pub struct LinkAuxRegion {
+    pub var offset: Int,
+    pub var vaddr: Int,
+    pub var filesz: Int,
+}
+
+pub struct LinkLoadSegment {
+    pub var offset: Int,
+    pub var vaddr: Int,
+    pub var filesz: Int,
+    pub var memsz: Int,
+    pub var flags: Int,
+    pub var data: [UInt8],
+}
+
+pub struct LinkSectionSpec {
+    pub var name: String,
+    pub var sh_type: Int,
+    pub var sh_flags: Int,
+    pub var addr: Int,
+    pub var offset: Int,
+    pub var size: Int,
+    pub var link: Int,
+    pub var info: Int,
+    pub var align: Int,
+    pub var entsize: Int,
+}
+
+pub struct LinkFileSection {
+    pub var name: String,
+    pub var align: Int,
+    pub var data: [UInt8],
+}
+
+struct LinkDynamicTables {
+    pub var imports: [String],
+    pub var plt_offset: Int,
+    pub var interp_offset: Int,
+    pub var dynstr_offset: Int,
+    pub var dynstr_len: Int,
+    pub var dynsym_offset: Int,
+    pub var rela_offset: Int,
+    pub var hash_offset: Int,
+    pub var dynamic_offset: Int,
+    pub var got_offset: Int,
+    pub var name_offsets: [Int],
+    pub var library_name_offsets: [Int],
+    pub var dynamic_count: Int,
+}
+
+struct LinkSharedTables {
+    pub var imports: [String],
+    pub var exports: [String],
+    pub var plt_offset: Int,
+    pub var dynstr_offset: Int,
+    pub var dynstr_len: Int,
+    pub var dynsym_offset: Int,
+    pub var dynsym_count: Int,
+    pub var rela_plt_offset: Int,
+    pub var rela_dyn_offset: Int,
+    pub var rela_dyn_count: Int,
+    pub var hash_offset: Int,
+    pub var dynamic_offset: Int,
+    pub var dynamic_count: Int,
+    pub var got_offset: Int,
+    pub var export_name_offsets: [Int],
+    pub var import_name_offsets: [Int],
+    pub var library_name_offsets: [Int],
+}
+
+pub struct LinkAddressMap {
+    pub var names: [String],
+    pub var addrs: [Int],
+}
+
+fn link_map_empty() -> LinkAddressMap {
+    var names: [String] = [];
+    var addrs: [Int] = [];
+    return LinkAddressMap { names: names, addrs: addrs };
+}
+
+fn link_map_put(map: &var LinkAddressMap, name: String, address: Int) -> Unit {
+    map.names.push(name);
+    map.addrs.push(address);
+    return;
+}
+
+fn link_map_find(map: LinkAddressMap, name: String) -> Int {
+    var i = 0;
+    while (i < map.names.len()) {
+        if (map.names[i] == name) {
+            return map.addrs[i];
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+// ---------------------------------------------------------------------------
+// ELF image writer (mirrors tessrc/src/link/elf.rs)
+// ---------------------------------------------------------------------------
+
+struct LinkProgramHeader {
+    pub var p_type: Int,
+    pub var p_flags: Int,
+    pub var p_offset: Int,
+    pub var p_vaddr: Int,
+    pub var p_filesz: Int,
+    pub var p_memsz: Int,
+    pub var p_align: Int,
+}
+
+fn link_ph_new(p_type: Int, p_flags: Int, p_offset: Int, p_vaddr: Int,
+    p_filesz: Int, p_memsz: Int, p_align: Int) -> LinkProgramHeader {
+    return LinkProgramHeader {
+        p_type: p_type,
+        p_flags: p_flags,
+        p_offset: p_offset,
+        p_vaddr: p_vaddr,
+        p_filesz: p_filesz,
+        p_memsz: p_memsz,
+        p_align: p_align,
+    };
+}
+
+fn link_write_program_header(out: &var [UInt8], at: Int, ph: LinkProgramHeader) -> Unit {
+    lk::link_put_u32(out, at, ph.p_type);
+    lk::link_put_u32(out, at + 4, ph.p_flags);
+    lk::link_put_u64(out, at + 8, ph.p_offset);
+    lk::link_put_u64(out, at + 16, ph.p_vaddr);
+    lk::link_put_u64(out, at + 24, ph.p_vaddr);
+    lk::link_put_u64(out, at + 32, ph.p_filesz);
+    lk::link_put_u64(out, at + 40, ph.p_memsz);
+    lk::link_put_u64(out, at + 48, ph.p_align);
+    return;
+}
+
+const PH_PT_LOAD: Int = 1;
+const PH_PT_DYNAMIC: Int = 2;
+const PH_PT_INTERP: Int = 3;
+const PH_PT_GNU_STACK: Int = 0x6474e551;
+const PH_ELF_HEADER: Int = 64;
+const PH_SIZE: Int = 56;
+
+fn link_write_image(
+    entry: Int,
+    segments: [LinkLoadSegment],
+    has_header_vaddr: Bool,
+    header_vaddr: Int,
+    has_interp: Bool,
+    interp: LinkAuxRegion,
+    has_dynamic: Bool,
+    dynamic: LinkAuxRegion,
+    sections: [LinkFileSection],
+) -> Result<[UInt8], Error> {
+    if (segments.len() == 0) {
+        return err(Error::new(
+            "no loadable segments (input objects contain no .text/.data)"));
+    }
+    var auxiliary = 0;
+    if (has_interp) { auxiliary = auxiliary + 1; }
+    if (has_dynamic) { auxiliary = auxiliary + 1; }
+    var header_load = 0;
+    if (has_header_vaddr) { header_load = 1; }
+    let phnum = segments.len() + 1 + auxiliary + header_load;
+    let header_end = PH_ELF_HEADER + phnum * PH_SIZE;
+
+    var s = 0;
+    while (s < segments.len()) {
+        let segment = segments[s];
+        if (segment.data.len() != segment.filesz) {
+            return err(Error::new("internal: segment data length does not match filesz"));
+        }
+        if (segment.filesz > segment.memsz) {
+            return err(Error::new("internal: segment filesz exceeds memsz"));
+        }
+        if (segment.offset < header_end) {
+            return err(Error::new("segment at 0x" + lk::link_hex(segment.offset)
+                + " overlaps the ELF header/program headers"));
+        }
+        if (segment.offset % 4096 != segment.vaddr % 4096) {
+            return err(Error::new("segment offset and address are not page-congruent"));
+        }
+        s = s + 1;
+    }
+    if (has_interp) {
+        if (interp.filesz == 0 || interp.offset < header_end) {
+            return err(Error::new("interpreter region is empty or overlaps the headers"));
+        }
+        var inside = false;
+        s = 0;
+        while (s < segments.len()) {
+            let seg = segments[s];
+            if (interp.offset >= seg.offset
+                && interp.offset + interp.filesz <= seg.offset + seg.filesz) {
+                inside = true;
+            }
+            s = s + 1;
+        }
+        if (!inside) {
+            return err(Error::new("interpreter region is not covered by a PT_LOAD segment"));
+        }
+    }
+    if (has_dynamic) {
+        if (dynamic.filesz == 0 || dynamic.offset < header_end) {
+            return err(Error::new("dynamic region is empty or overlaps the headers"));
+        }
+        var inside = false;
+        s = 0;
+        while (s < segments.len()) {
+            let seg = segments[s];
+            if (dynamic.offset >= seg.offset
+                && dynamic.offset + dynamic.filesz <= seg.offset + seg.filesz) {
+                inside = true;
+            }
+            s = s + 1;
+        }
+        if (!inside) {
+            return err(Error::new("dynamic region is not covered by a PT_LOAD segment"));
+        }
+    }
+
+    var file = lk::link_zeros(header_end);
+    file.set(0, 127 as UInt8);
+    file.set(1, 69 as UInt8);
+    file.set(2, 76 as UInt8);
+    file.set(3, 70 as UInt8);
+    file.set(4, 2 as UInt8);
+    file.set(5, 1 as UInt8);
+    file.set(6, 1 as UInt8);
+    lk::link_put_u16(&var file, 16, 2);
+    lk::link_put_u16(&var file, 18, 62);
+    lk::link_put_u32(&var file, 20, 1);
+    lk::link_put_u64(&var file, 24, entry);
+    lk::link_put_u64(&var file, 32, PH_ELF_HEADER);
+    lk::link_put_u16(&var file, 52, PH_ELF_HEADER);
+    lk::link_put_u16(&var file, 54, PH_SIZE);
+    lk::link_put_u16(&var file, 56, phnum);
+    if (sections.len() > 0) {
+        lk::link_put_u16(&var file, 58, 64);
+    }
+
+    var offset: Int = PH_ELF_HEADER;
+    if (has_interp) {
+        link_write_program_header(&var file, offset, link_ph_new(PH_PT_INTERP, 4,
+            interp.offset, interp.vaddr, interp.filesz, interp.filesz, 1));
+        offset = offset + PH_SIZE;
+    }
+    if (has_header_vaddr) {
+        link_write_program_header(&var file, offset, link_ph_new(PH_PT_LOAD, 4,
+            0, header_vaddr, header_end, header_end, 4096));
+        offset = offset + PH_SIZE;
+    }
+    s = 0;
+    while (s < segments.len()) {
+        let segment = segments[s];
+        link_write_program_header(&var file, offset, link_ph_new(PH_PT_LOAD, segment.flags,
+            segment.offset, segment.vaddr, segment.filesz, segment.memsz, 4096));
+        offset = offset + PH_SIZE;
+        s = s + 1;
+    }
+    if (has_dynamic) {
+        link_write_program_header(&var file, offset, link_ph_new(PH_PT_DYNAMIC, 4,
+            dynamic.offset, dynamic.vaddr, dynamic.filesz, dynamic.filesz, 8));
+        offset = offset + PH_SIZE;
+    }
+    link_write_program_header(&var file, offset, link_ph_new(PH_PT_GNU_STACK,
+        6, 0, 0, 0, 0, 16));
+
+    s = 0;
+    while (s < segments.len()) {
+        let segment = segments[s];
+        let start = segment.offset;
+        let end = start + segment.data.len();
+        if (file.len() < end) {
+            lk::link_resize_zeros(&var file, end);
+        }
+        var i = 0;
+        while (i < segment.data.len()) {
+            file.set(start + i, segment.data[i]);
+            i = i + 1;
+        }
+        s = s + 1;
+    }
+
+    if (sections.len() > 0) {
+        var offsets: [Int] = [];
+        var si = 0;
+        while (si < sections.len()) {
+            let section = sections[si];
+            var align = section.align;
+            if (align < 1) {
+                align = 1;
+            }
+            let at = lk::link_align_up(file.len(), align);
+            lk::link_resize_zeros(&var file, at);
+            lk::link_append(&var file, section.data);
+            offsets.push(at);
+            si = si + 1;
+        }
+        var shstrtab: [UInt8] = [];
+        shstrtab.push(0 as UInt8);
+        var name_offsets: [Int] = [];
+        si = 0;
+        while (si < sections.len()) {
+            name_offsets.push(shstrtab.len());
+            lk::link_append(&var shstrtab, objr::obj_bytes_of_text(sections[si].name));
+            shstrtab.push(0 as UInt8);
+            si = si + 1;
+        }
+        let shstrtab_name = shstrtab.len();
+        lk::link_append(&var shstrtab, objr::obj_bytes_of_text(".shstrtab"));
+        shstrtab.push(0 as UInt8);
+        let shstrtab_offset = file.len();
+        lk::link_append(&var file, shstrtab);
+        let section_table_offset = lk::link_align_up(file.len(), 8);
+        let count = 1 + sections.len() + 1;
+        lk::link_resize_zeros(&var file, section_table_offset + count * 64);
+        lk::link_put_u64(&var file, 40, section_table_offset);
+        lk::link_put_u16(&var file, 60, count);
+        lk::link_put_u16(&var file, 62, count - 1);
+
+        let base = section_table_offset;
+        si = 0;
+        while (si < sections.len()) {
+            let section = sections[si];
+            let header = base + (si + 1) * 64;
+            lk::link_put_u32(&var file, header, name_offsets[si]);
+            lk::link_put_u32(&var file, header + 4, 1);
+            lk::link_put_u64(&var file, header + 24, offsets[si]);
+            lk::link_put_u64(&var file, header + 32, section.data.len());
+            var align = section.align;
+            if (align < 1) {
+                align = 1;
+            }
+            lk::link_put_u64(&var file, header + 48, align);
+            si = si + 1;
+        }
+        let shstr_header = base + (count - 1) * 64;
+        lk::link_put_u32(&var file, shstr_header, shstrtab_name);
+        lk::link_put_u32(&var file, shstr_header + 4, 3);
+        lk::link_put_u64(&var file, shstr_header + 24, shstrtab_offset);
+        lk::link_put_u64(&var file, shstr_header + 32, shstrtab.len());
+        lk::link_put_u64(&var file, shstr_header + 48, 1);
+    }
+    return ok(file);
+}
+
+fn link_write_shared_object(
+    entry: Int,
+    segments: [LinkLoadSegment],
+    dynamic: LinkAuxRegion,
+    sections: [LinkSectionSpec],
+) -> Result<[UInt8], Error> {
+    if (segments.len() == 0) {
+        return err(Error::new(
+            "no loadable segments (input objects contain no .text/.data)"));
+    }
+    let phnum = segments.len() + 3;
+    let header_end = PH_ELF_HEADER + phnum * PH_SIZE;
+    var s = 0;
+    while (s < segments.len()) {
+        let segment = segments[s];
+        if (segment.data.len() != segment.filesz) {
+            return err(Error::new("internal: segment data length does not match filesz"));
+        }
+        if (segment.filesz > segment.memsz) {
+            return err(Error::new("internal: segment filesz exceeds memsz"));
+        }
+        if (segment.offset < header_end) {
+            return err(Error::new("segment at 0x" + lk::link_hex(segment.offset)
+                + " overlaps the ELF header/program headers"));
+        }
+        if (segment.offset % 4096 != segment.vaddr % 4096) {
+            return err(Error::new("segment offset and address are not page-congruent"));
+        }
+        s = s + 1;
+    }
+    if (dynamic.filesz == 0 || dynamic.offset < header_end) {
+        return err(Error::new("dynamic region is empty or overlaps the headers"));
+    }
+    var inside = false;
+    s = 0;
+    while (s < segments.len()) {
+        let seg = segments[s];
+        if (dynamic.offset >= seg.offset
+            && dynamic.offset + dynamic.filesz <= seg.offset + seg.filesz) {
+            inside = true;
+        }
+        s = s + 1;
+    }
+    if (!inside) {
+        return err(Error::new("dynamic region is not covered by a PT_LOAD segment"));
+    }
+
+    var file = lk::link_zeros(header_end);
+    file.set(0, 127 as UInt8);
+    file.set(1, 69 as UInt8);
+    file.set(2, 76 as UInt8);
+    file.set(3, 70 as UInt8);
+    file.set(4, 2 as UInt8);
+    file.set(5, 1 as UInt8);
+    file.set(6, 1 as UInt8);
+    lk::link_put_u16(&var file, 16, 3);
+    lk::link_put_u16(&var file, 18, 62);
+    lk::link_put_u32(&var file, 20, 1);
+    lk::link_put_u64(&var file, 24, entry);
+    lk::link_put_u64(&var file, 32, PH_ELF_HEADER);
+    lk::link_put_u16(&var file, 52, PH_ELF_HEADER);
+    lk::link_put_u16(&var file, 54, PH_SIZE);
+    lk::link_put_u16(&var file, 56, phnum);
+    lk::link_put_u16(&var file, 58, 64);
+
+    var offset: Int = PH_ELF_HEADER;
+    link_write_program_header(&var file, offset, link_ph_new(PH_PT_LOAD, 4,
+        0, 0, header_end, header_end, 4096));
+    offset = offset + PH_SIZE;
+    s = 0;
+    while (s < segments.len()) {
+        let segment = segments[s];
+        link_write_program_header(&var file, offset, link_ph_new(PH_PT_LOAD, segment.flags,
+            segment.offset, segment.vaddr, segment.filesz, segment.memsz, 4096));
+        offset = offset + PH_SIZE;
+        s = s + 1;
+    }
+    link_write_program_header(&var file, offset, link_ph_new(PH_PT_DYNAMIC, 4,
+        dynamic.offset, dynamic.vaddr, dynamic.filesz, dynamic.filesz, 8));
+    offset = offset + PH_SIZE;
+    link_write_program_header(&var file, offset, link_ph_new(PH_PT_GNU_STACK,
+        6, 0, 0, 0, 0, 16));
+
+    s = 0;
+    while (s < segments.len()) {
+        let segment = segments[s];
+        let start = segment.offset;
+        let end = start + segment.data.len();
+        if (file.len() < end) {
+            lk::link_resize_zeros(&var file, end);
+        }
+        var i = 0;
+        while (i < segment.data.len()) {
+            file.set(start + i, segment.data[i]);
+            i = i + 1;
+        }
+        s = s + 1;
+    }
+
+    var shstrtab: [UInt8] = [];
+    shstrtab.push(0 as UInt8);
+    var name_offsets: [Int] = [];
+    var si = 0;
+    while (si < sections.len()) {
+        name_offsets.push(shstrtab.len());
+        lk::link_append(&var shstrtab, objr::obj_bytes_of_text(sections[si].name));
+        shstrtab.push(0 as UInt8);
+        si = si + 1;
+    }
+    let shstrtab_name = shstrtab.len();
+    lk::link_append(&var shstrtab, objr::obj_bytes_of_text(".shstrtab"));
+    shstrtab.push(0 as UInt8);
+    let shstrtab_offset = file.len();
+    lk::link_append(&var file, shstrtab);
+    let section_table_offset = lk::link_align_up(file.len(), 8);
+    let count = 1 + sections.len() + 1;
+    lk::link_resize_zeros(&var file, section_table_offset + count * 64);
+    lk::link_put_u64(&var file, 40, section_table_offset);
+    lk::link_put_u16(&var file, 60, count);
+    lk::link_put_u16(&var file, 62, count - 1);
+
+    let base = section_table_offset;
+    si = 0;
+    while (si < sections.len()) {
+        let section = sections[si];
+        if (section.offset + section.size > file.len()) {
+            return err(Error::new("section `" + section.name
+                + "` extends past the rebuilt file"));
+        }
+        let header = base + (si + 1) * 64;
+        lk::link_put_u32(&var file, header, name_offsets[si]);
+        lk::link_put_u32(&var file, header + 4, section.sh_type);
+        lk::link_put_u64(&var file, header + 8, section.sh_flags);
+        lk::link_put_u64(&var file, header + 16, section.addr);
+        lk::link_put_u64(&var file, header + 24, section.offset);
+        lk::link_put_u64(&var file, header + 32, section.size);
+        lk::link_put_u32(&var file, header + 40, section.link);
+        lk::link_put_u32(&var file, header + 44, section.info);
+        var align = section.align;
+        if (align < 1) {
+            align = 1;
+        }
+        lk::link_put_u64(&var file, header + 48, align);
+        lk::link_put_u64(&var file, header + 56, section.entsize);
+        si = si + 1;
+    }
+    let shstr_header = base + (count - 1) * 64;
+    lk::link_put_u32(&var file, shstr_header, shstrtab_name);
+    lk::link_put_u32(&var file, shstr_header + 4, 3);
+    lk::link_put_u64(&var file, shstr_header + 24, shstrtab_offset);
+    lk::link_put_u64(&var file, shstr_header + 32, shstrtab.len());
+    lk::link_put_u64(&var file, shstr_header + 48, 1);
+    return ok(file);
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic tables (M22B / M22F / M22S)
+// ---------------------------------------------------------------------------
+
+fn link_dynamic_tables_new() -> LinkDynamicTables {
+    var empty: [String] = [];
+    var offsets: [Int] = [];
+    return LinkDynamicTables {
+        imports: empty,
+        plt_offset: 0,
+        interp_offset: 0,
+        dynstr_offset: 0,
+        dynstr_len: 0,
+        dynsym_offset: 0,
+        rela_offset: 0,
+        hash_offset: 0,
+        dynamic_offset: 0,
+        got_offset: 0,
+        name_offsets: offsets,
+        library_name_offsets: offsets,
+        dynamic_count: 0,
+    };
+}
+
+fn link_shared_tables_new() -> LinkSharedTables {
+    var empty: [String] = [];
+    var offsets: [Int] = [];
+    return LinkSharedTables {
+        imports: empty,
+        exports: empty,
+        plt_offset: 0,
+        dynstr_offset: 0,
+        dynstr_len: 0,
+        dynsym_offset: 0,
+        dynsym_count: 0,
+        rela_plt_offset: 0,
+        rela_dyn_offset: 0,
+        rela_dyn_count: 0,
+        hash_offset: 0,
+        dynamic_offset: 0,
+        dynamic_count: 0,
+        got_offset: 0,
+        export_name_offsets: offsets,
+        import_name_offsets: offsets,
+        library_name_offsets: offsets,
+    };
+}
+
+fn link_resize_output(outputs: &var [LinkOutputSection], index: Int, length: Int) -> Unit {
+    var out = outputs[index];
+    lk::link_resize_zeros(&var out.data, length);
+    outputs.set(index, out);
+    return;
+}
+
+fn link_append_output(outputs: &var [LinkOutputSection], index: Int, data: [UInt8]) -> Unit {
+    var out = outputs[index];
+    lk::link_append(&var out.data, data);
+    outputs.set(index, out);
+    return;
+}
+
+fn link_output_len(outputs: &var [LinkOutputSection], index: Int) -> Int {
+    return outputs[index].data.len();
+}
+
+fn link_set_output_align(outputs: &var [LinkOutputSection], index: Int, align: Int) -> Unit {
+    var out = outputs[index];
+    if (out.align < align) {
+        out.align = align;
+    }
+    outputs.set(index, out);
+    return;
+}
+
+fn link_prepare_dynamic_tables(
+    outputs: &var [LinkOutputSection],
+    imports: [String],
+    libraries: [String],
+) -> LinkDynamicTables {
+    let count = imports.len();
+    let dynamic_count = 9 + libraries.len() + 1;
+
+    let plt_offset = lk::link_align_up(outputs[0].data.len(), 16);
+    link_resize_output(outputs, 0, plt_offset + (count + 1) * 16);
+    link_set_output_align(outputs, 0, 16);
+
+    let interp_offset = outputs[1].data.len();
+    var interp_bytes = objr::obj_bytes_of_text("/lib64/ld-linux-x86-64.so.2");
+    interp_bytes.push(0 as UInt8);
+    link_append_output(outputs, 1, interp_bytes);
+
+    var dynstr: [UInt8] = [];
+    dynstr.push(0 as UInt8);
+    var name_offsets: [Int] = [];
+    var i = 0;
+    while (i < imports.len()) {
+        name_offsets.push(dynstr.len());
+        lk::link_append(&var dynstr, objr::obj_bytes_of_text(imports[i]));
+        dynstr.push(0 as UInt8);
+        i = i + 1;
+    }
+    var library_name_offsets: [Int] = [];
+    i = 0;
+    while (i < libraries.len()) {
+        library_name_offsets.push(dynstr.len());
+        lk::link_append(&var dynstr, objr::obj_bytes_of_text(libraries[i]));
+        dynstr.push(0 as UInt8);
+        i = i + 1;
+    }
+    let dynstr_offset = outputs[1].data.len();
+    let dynstr_len = dynstr.len();
+    link_append_output(outputs, 1, dynstr);
+
+    let dynsym_offset = lk::link_align_up(outputs[1].data.len(), 8);
+    link_resize_output(outputs, 1, dynsym_offset + 24 * (count + 1));
+    let rela_offset = lk::link_align_up(outputs[1].data.len(), 8);
+    link_resize_output(outputs, 1, rela_offset + 24 * count);
+    let hash_offset = lk::link_align_up(outputs[1].data.len(), 4);
+    link_resize_output(outputs, 1, hash_offset + 4 * (2 + 101 + count + 1));
+    let dynamic_offset = lk::link_align_up(outputs[1].data.len(), 8);
+    link_resize_output(outputs, 1, dynamic_offset + 16 * dynamic_count);
+    link_set_output_align(outputs, 1, 8);
+
+    let got_offset = lk::link_align_up(outputs[2].data.len(), 8);
+    link_resize_output(outputs, 2, got_offset + 8 * (3 + count));
+    link_set_output_align(outputs, 2, 8);
+
+    return LinkDynamicTables {
+        imports: imports,
+        plt_offset: plt_offset,
+        interp_offset: interp_offset,
+        dynstr_offset: dynstr_offset,
+        dynstr_len: dynstr_len,
+        dynsym_offset: dynsym_offset,
+        rela_offset: rela_offset,
+        hash_offset: hash_offset,
+        dynamic_offset: dynamic_offset,
+        got_offset: got_offset,
+        name_offsets: name_offsets,
+        library_name_offsets: library_name_offsets,
+        dynamic_count: dynamic_count,
+    };
+}
+
+fn link_write_patch32(values: &var [UInt8], at: Int, value: Int) -> Unit {
+    lk::link_put_u32(values, at, value & 4294967295);
+    return;
+}
+
+fn link_write_lazy_plt(
+    outputs: &var [LinkOutputSection],
+    plt_offset: Int,
+    got_offset: Int,
+    got_base: Int,
+    dynamic_vaddr: Int,
+    imports: [String],
+) -> Result<LinkAddressMap, Error> {
+    var map = link_map_empty();
+    if (imports.len() == 0) {
+        return ok(map);
+    }
+    let plt_base = outputs[0].vaddr + plt_offset;
+    var data = outputs[2];
+    var data_bytes = data.data;
+    lk::link_put_u64(&var data_bytes, got_offset, dynamic_vaddr);
+
+    var plt0 = lk::link_zeros(16);
+    var p = 0;
+    while (p < 16) {
+        plt0.set(p, 144 as UInt8);
+        p = p + 1;
+    }
+    plt0.set(0, 255 as UInt8);
+    plt0.set(1, 53 as UInt8);
+    let push_disp = got_base + 8 - (plt_base + 6);
+    if (push_disp < 0 - 2147483648 || push_disp > 2147483647) {
+        return err(Error::new("PLT0 GOT[1] displacement does not fit in 32 bits"));
+    }
+    link_write_patch32(&var plt0, 2, push_disp);
+    plt0.set(6, 255 as UInt8);
+    plt0.set(7, 37 as UInt8);
+    let jump_disp = got_base + 16 - (plt_base + 12);
+    if (jump_disp < 0 - 2147483648 || jump_disp > 2147483647) {
+        return err(Error::new("PLT0 GOT[2] displacement does not fit in 32 bits"));
+    }
+    link_write_patch32(&var plt0, 8, jump_disp);
+    plt0.set(12, 15 as UInt8);
+    plt0.set(13, 31 as UInt8);
+    plt0.set(14, 64 as UInt8);
+    plt0.set(15, 0 as UInt8);
+    var text = outputs[0];
+    lk::link_write_at(&var text.data, plt_offset, plt0)?;
+
+    var i = 0;
+    while (i < imports.len()) {
+        let name = imports[i];
+        let entry = plt_base + 16 * (i + 1);
+        let slot = got_base + 8 * (3 + i);
+        var stub = lk::link_zeros(16);
+        stub.set(0, 255 as UInt8);
+        stub.set(1, 37 as UInt8);
+        let slot_disp = slot - (entry + 6);
+        if (slot_disp < 0 - 2147483648 || slot_disp > 2147483647) {
+            return err(Error::new("PLT displacement for `" + name
+                + "` does not fit in 32 bits"));
+        }
+        link_write_patch32(&var stub, 2, slot_disp);
+        stub.set(6, 104 as UInt8);
+        link_write_patch32(&var stub, 7, i);
+        stub.set(11, 233 as UInt8);
+        let plt0_disp = plt_base - (entry + 16);
+        if (plt0_disp < 0 - 2147483648 || plt0_disp > 2147483647) {
+            return err(Error::new("PLT0 jump for `" + name
+                + "` does not fit in 32 bits"));
+        }
+        link_write_patch32(&var stub, 12, plt0_disp);
+        lk::link_write_at(&var text.data, plt_offset + 16 * (i + 1), stub)?;
+        lk::link_put_u64(&var data_bytes, got_offset + 8 * (3 + i), entry + 6);
+        link_map_put(&var map, name, entry);
+        i = i + 1;
+    }
+    outputs.set(0, text);
+    data.data = data_bytes;
+    outputs.set(2, data);
+    return ok(map);
+}
+
+fn link_finalize_dynamic_tables(
+    outputs: &var [LinkOutputSection],
+    tables: LinkDynamicTables,
+) -> Result<LinkAddressMap, Error> {
+    let imports = tables.imports;
+    let count = imports.len();
+    let dynstr_vaddr = outputs[1].vaddr + tables.dynstr_offset;
+    let dynsym_vaddr = outputs[1].vaddr + tables.dynsym_offset;
+    let rela_vaddr = outputs[1].vaddr + tables.rela_offset;
+    let hash_vaddr = outputs[1].vaddr + tables.hash_offset;
+    let got_base = outputs[2].vaddr + tables.got_offset;
+
+    var dynsym = lk::link_zeros(24 * (count + 1));
+    var i = 0;
+    while (i < tables.name_offsets.len()) {
+        let at = 24 * (i + 1);
+        lk::link_put_u32(&var dynsym, at, tables.name_offsets[i]);
+        dynsym.set(at + 4, 18 as UInt8);
+        i = i + 1;
+    }
+    var ro = outputs[1];
+    lk::link_write_at(&var ro.data, tables.dynsym_offset, dynsym)?;
+
+    var rela = lk::link_zeros(24 * count);
+    i = 0;
+    while (i < imports.len()) {
+        let at = 24 * i;
+        lk::link_put_u64(&var rela, at, got_base + 8 * (3 + i));
+        lk::link_put_u64(&var rela, at + 8, (i + 1) * 4294967296 + 7);
+        i = i + 1;
+    }
+    lk::link_write_at(&var ro.data, tables.rela_offset, rela)?;
+
+    var buckets: [Int] = [];
+    i = 0;
+    while (i < 101) {
+        buckets.push(0);
+        i = i + 1;
+    }
+    var chains: [Int] = [];
+    i = 0;
+    while (i < imports.len() + 1) {
+        chains.push(0);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < imports.len()) {
+        let symbol = i + 1;
+        let bucket = lk::link_elf_hash(imports[i]) % 101;
+        chains.set(symbol, buckets[bucket]);
+        buckets.set(bucket, symbol);
+        i = i + 1;
+    }
+    var hash = lk::link_zeros(4 * (2 + 101 + count + 1));
+    lk::link_put_u32(&var hash, 0, 101);
+    lk::link_put_u32(&var hash, 4, imports.len() + 1);
+    i = 0;
+    while (i < 101) {
+        lk::link_put_u32(&var hash, 8 + 4 * i, buckets[i]);
+        i = i + 1;
+    }
+    let chain_at = 8 + 4 * 101;
+    i = 0;
+    while (i < chains.len()) {
+        lk::link_put_u32(&var hash, chain_at + 4 * i, chains[i]);
+        i = i + 1;
+    }
+    lk::link_write_at(&var ro.data, tables.hash_offset, hash)?;
+
+    var dynamic = lk::link_zeros(16 * tables.dynamic_count);
+    var index = 0;
+    i = 0;
+    while (i < tables.library_name_offsets.len()) {
+        lk::link_put_u64(&var dynamic, 16 * index, 1);
+        lk::link_put_u64(&var dynamic, 16 * index + 8, tables.library_name_offsets[i]);
+        index = index + 1;
+        i = i + 1;
+    }
+    lk::link_put_u64(&var dynamic, 16 * index, 4);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, hash_vaddr);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 5);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, dynstr_vaddr);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 6);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, dynsym_vaddr);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 10);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, tables.dynstr_len);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 11);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, 24);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 3);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, got_base);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 23);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, rela_vaddr);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 2);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, 24 * count);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 20);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, 7);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 0);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, 0);
+    index = index + 1;
+    if (index != tables.dynamic_count) {
+        return err(Error::new("internal: dynamic entry count mismatch"));
+    }
+    lk::link_write_at(&var ro.data, tables.dynamic_offset, dynamic)?;
+    outputs.set(1, ro);
+    let dynamic_vaddr = outputs[1].vaddr + tables.dynamic_offset;
+    return link_write_lazy_plt(outputs, tables.plt_offset, tables.got_offset,
+        got_base, dynamic_vaddr, imports);
+}
+
+fn link_prepare_shared_tables(
+    outputs: &var [LinkOutputSection],
+    exports: [String],
+    imports: [String],
+    libraries: [String],
+    rela_dyn_count: Int,
+) -> LinkSharedTables {
+    let export_count = exports.len();
+    let import_count = imports.len();
+    let plt_offset = lk::link_align_up(outputs[0].data.len(), 16);
+    var plt_slots = 0;
+    if (import_count > 0) {
+        plt_slots = import_count + 1;
+    }
+    link_resize_output(outputs, 0, plt_offset + 16 * plt_slots);
+    link_set_output_align(outputs, 0, 16);
+
+    var dynstr: [UInt8] = [];
+    dynstr.push(0 as UInt8);
+    var export_name_offsets: [Int] = [];
+    var i = 0;
+    while (i < exports.len()) {
+        export_name_offsets.push(dynstr.len());
+        lk::link_append(&var dynstr, objr::obj_bytes_of_text(exports[i]));
+        dynstr.push(0 as UInt8);
+        i = i + 1;
+    }
+    var import_name_offsets: [Int] = [];
+    i = 0;
+    while (i < imports.len()) {
+        import_name_offsets.push(dynstr.len());
+        lk::link_append(&var dynstr, objr::obj_bytes_of_text(imports[i]));
+        dynstr.push(0 as UInt8);
+        i = i + 1;
+    }
+    var library_name_offsets: [Int] = [];
+    i = 0;
+    while (i < libraries.len()) {
+        library_name_offsets.push(dynstr.len());
+        lk::link_append(&var dynstr, objr::obj_bytes_of_text(libraries[i]));
+        dynstr.push(0 as UInt8);
+        i = i + 1;
+    }
+    let dynstr_offset = outputs[1].data.len();
+    let dynstr_len = dynstr.len();
+    link_append_output(outputs, 1, dynstr);
+
+    let dynsym_count = 1 + export_count + import_count;
+    let dynsym_offset = lk::link_align_up(outputs[1].data.len(), 8);
+    link_resize_output(outputs, 1, dynsym_offset + 24 * dynsym_count);
+    let rela_plt_offset = lk::link_align_up(outputs[1].data.len(), 8);
+    link_resize_output(outputs, 1, rela_plt_offset + 24 * import_count);
+    let rela_dyn_offset = lk::link_align_up(outputs[1].data.len(), 8);
+    link_resize_output(outputs, 1, rela_dyn_offset + 24 * rela_dyn_count);
+    let hash_offset = lk::link_align_up(outputs[1].data.len(), 4);
+    link_resize_output(outputs, 1, hash_offset + 4 * (2 + 101 + dynsym_count));
+    var dynamic_count = 6 + libraries.len();
+    if (import_count > 0) {
+        dynamic_count = dynamic_count + 4;
+    }
+    if (rela_dyn_count > 0) {
+        dynamic_count = dynamic_count + 3;
+    }
+    let dynamic_offset = lk::link_align_up(outputs[1].data.len(), 8);
+    link_resize_output(outputs, 1, dynamic_offset + 16 * dynamic_count);
+    link_set_output_align(outputs, 1, 8);
+
+    let got_offset = lk::link_align_up(outputs[2].data.len(), 8);
+    if (import_count > 0) {
+        link_resize_output(outputs, 2, got_offset + 8 * (3 + import_count));
+        link_set_output_align(outputs, 2, 8);
+    }
+    return LinkSharedTables {
+        imports: imports,
+        exports: exports,
+        plt_offset: plt_offset,
+        dynstr_offset: dynstr_offset,
+        dynstr_len: dynstr_len,
+        dynsym_offset: dynsym_offset,
+        dynsym_count: dynsym_count,
+        rela_plt_offset: rela_plt_offset,
+        rela_dyn_offset: rela_dyn_offset,
+        rela_dyn_count: rela_dyn_count,
+        hash_offset: hash_offset,
+        dynamic_offset: dynamic_offset,
+        dynamic_count: dynamic_count,
+        got_offset: got_offset,
+        export_name_offsets: export_name_offsets,
+        import_name_offsets: import_name_offsets,
+        library_name_offsets: library_name_offsets,
+    };
+}
+
+fn link_finalize_shared_tables(
+    outputs: &var [LinkOutputSection],
+    tables: LinkSharedTables,
+    defined: &var lk::DefinedTable,
+    placements: [[lk::LinkPlacement]],
+    output_section_index: [Int],
+) -> Result<LinkAddressMap, Error> {
+    let export_count = tables.exports.len();
+    let import_count = tables.imports.len();
+    let dynstr_vaddr = outputs[1].vaddr + tables.dynstr_offset;
+    let dynsym_vaddr = outputs[1].vaddr + tables.dynsym_offset;
+    let rela_plt_vaddr = outputs[1].vaddr + tables.rela_plt_offset;
+    let rela_dyn_vaddr = outputs[1].vaddr + tables.rela_dyn_offset;
+    let hash_vaddr = outputs[1].vaddr + tables.hash_offset;
+    let got_base = outputs[2].vaddr + tables.got_offset;
+
+    var dynsym = lk::link_zeros(24 * tables.dynsym_count);
+    var i = 0;
+    while (i < tables.exports.len()) {
+        let name = tables.exports[i];
+        let slot = lk::link_defined_find(defined, name);
+        if (slot < 0) {
+            return err(Error::new("internal: exported symbol `" + name
+                + "` has no definition"));
+        }
+        let location = lk::SymbolLocation {
+            object: defined.loc_object[slot],
+            section: defined.loc_section[slot],
+            value: defined.loc_value[slot],
+        };
+        let placement = placements[location.object][location.section];
+        if (!placement.has) {
+            return err(Error::new("internal: exported symbol `" + name
+                + "` has no placement"));
+        }
+        let address = outputs[placement.index].vaddr + placement.offset + location.value;
+        let at = 24 * (i + 1);
+        lk::link_put_u32(&var dynsym, at, tables.export_name_offsets[i]);
+        var info = 17;
+        if (placement.index == 0) {
+            info = 18;
+        }
+        dynsym.set(at + 4, info as UInt8);
+        lk::link_put_u16(&var dynsym, at + 6, output_section_index[placement.index]);
+        lk::link_put_u64(&var dynsym, at + 8, address);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < tables.imports.len()) {
+        let at = 24 * (export_count + 1 + i);
+        lk::link_put_u32(&var dynsym, at, tables.import_name_offsets[i]);
+        dynsym.set(at + 4, 18 as UInt8);
+        i = i + 1;
+    }
+    var ro = outputs[1];
+    lk::link_write_at(&var ro.data, tables.dynsym_offset, dynsym)?;
+
+    var rela_plt = lk::link_zeros(24 * import_count);
+    i = 0;
+    while (i < tables.imports.len()) {
+        let at = 24 * i;
+        lk::link_put_u64(&var rela_plt, at, got_base + 8 * (3 + i));
+        let symbol = 1 + export_count + i;
+        lk::link_put_u64(&var rela_plt, at + 8,
+            symbol * 4294967296 + 7);
+        i = i + 1;
+    }
+    lk::link_write_at(&var ro.data, tables.rela_plt_offset, rela_plt)?;
+
+    var buckets: [Int] = [];
+    i = 0;
+    while (i < 101) {
+        buckets.push(0);
+        i = i + 1;
+    }
+    var chains: [Int] = [];
+    i = 0;
+    while (i < tables.dynsym_count) {
+        chains.push(0);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < export_count + import_count) {
+        var name = tables.exports[i];
+        if (i >= export_count) {
+            name = tables.imports[i - export_count];
+        }
+        let symbol = i + 1;
+        let bucket = lk::link_elf_hash(name) % 101;
+        chains.set(symbol, buckets[bucket]);
+        buckets.set(bucket, symbol);
+        i = i + 1;
+    }
+    var hash = lk::link_zeros(4 * (2 + 101 + tables.dynsym_count));
+    lk::link_put_u32(&var hash, 0, 101);
+    lk::link_put_u32(&var hash, 4, tables.dynsym_count);
+    i = 0;
+    while (i < 101) {
+        lk::link_put_u32(&var hash, 8 + 4 * i, buckets[i]);
+        i = i + 1;
+    }
+    let chain_at = 8 + 4 * 101;
+    i = 0;
+    while (i < chains.len()) {
+        lk::link_put_u32(&var hash, chain_at + 4 * i, chains[i]);
+        i = i + 1;
+    }
+    lk::link_write_at(&var ro.data, tables.hash_offset, hash)?;
+
+    var dynamic = lk::link_zeros(16 * tables.dynamic_count);
+    var index = 0;
+    lk::link_put_u64(&var dynamic, 16 * index, 4);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, hash_vaddr);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 5);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, dynstr_vaddr);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 6);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, dynsym_vaddr);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 10);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, tables.dynstr_len);
+    index = index + 1;
+    lk::link_put_u64(&var dynamic, 16 * index, 11);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, 24);
+    index = index + 1;
+    i = 0;
+    while (i < tables.library_name_offsets.len()) {
+        lk::link_put_u64(&var dynamic, 16 * index, 1);
+        lk::link_put_u64(&var dynamic, 16 * index + 8, tables.library_name_offsets[i]);
+        index = index + 1;
+        i = i + 1;
+    }
+    if (import_count > 0) {
+        lk::link_put_u64(&var dynamic, 16 * index, 3);
+        lk::link_put_u64(&var dynamic, 16 * index + 8, got_base);
+        index = index + 1;
+        lk::link_put_u64(&var dynamic, 16 * index, 23);
+        lk::link_put_u64(&var dynamic, 16 * index + 8, rela_plt_vaddr);
+        index = index + 1;
+        lk::link_put_u64(&var dynamic, 16 * index, 2);
+        lk::link_put_u64(&var dynamic, 16 * index + 8, 24 * import_count);
+        index = index + 1;
+        lk::link_put_u64(&var dynamic, 16 * index, 20);
+        lk::link_put_u64(&var dynamic, 16 * index + 8, 7);
+        index = index + 1;
+    }
+    if (tables.rela_dyn_count > 0) {
+        lk::link_put_u64(&var dynamic, 16 * index, 7);
+        lk::link_put_u64(&var dynamic, 16 * index + 8, rela_dyn_vaddr);
+        index = index + 1;
+        lk::link_put_u64(&var dynamic, 16 * index, 8);
+        lk::link_put_u64(&var dynamic, 16 * index + 8, 24 * tables.rela_dyn_count);
+        index = index + 1;
+        lk::link_put_u64(&var dynamic, 16 * index, 9);
+        lk::link_put_u64(&var dynamic, 16 * index + 8, 24);
+        index = index + 1;
+    }
+    lk::link_put_u64(&var dynamic, 16 * index, 0);
+    lk::link_put_u64(&var dynamic, 16 * index + 8, 0);
+    index = index + 1;
+    if (index != tables.dynamic_count) {
+        return err(Error::new("internal: shared dynamic entry count mismatch"));
+    }
+    lk::link_write_at(&var ro.data, tables.dynamic_offset, dynamic)?;
+    outputs.set(1, ro);
+    let dynamic_vaddr = outputs[1].vaddr + tables.dynamic_offset;
+    return link_write_lazy_plt(outputs, tables.plt_offset, tables.got_offset,
+        got_base, dynamic_vaddr, tables.imports);
+}
+
+// ---------------------------------------------------------------------------
+// link_elf (mirrors tessrc/src/link/mod.rs)
+// ---------------------------------------------------------------------------
+
+fn link_resolve_address(
+    name: String,
+    object_index: Int,
+    loaded: [lk::LoadedObject],
+    placements: [[lk::LinkPlacement]],
+    outputs: [LinkOutputSection],
+    defined: &var lk::DefinedTable,
+) -> Int {
+    let object = loaded[object_index].object;
+    var i = 0;
+    while (i < object.symbols.len()) {
+        let symbol = object.symbols[i];
+        if (symbol.name == name && symbol.has_section) {
+            let placement = placements[object_index][symbol.section];
+            if (placement.has) {
+                return outputs[placement.index].vaddr + placement.offset + symbol.value;
+            }
+            return 0 - 1;
+        }
+        i = i + 1;
+    }
+    let slot = lk::link_defined_find(defined, name);
+    if (slot < 0) {
+        return 0 - 1;
+    }
+    let placement = placements[defined.loc_object[slot]][defined.loc_section[slot]];
+    if (!placement.has) {
+        return 0 - 1;
+    }
+    return outputs[placement.index].vaddr + placement.offset + defined.loc_value[slot];
+}
+
+fn link_resolve_extra_offset(
+    name: String,
+    object_index: Int,
+    loaded: [lk::LoadedObject],
+    extra_placements: [[lk::LinkPlacement]],
+) -> Int {
+    let object = loaded[object_index].object;
+    var i = 0;
+    while (i < object.symbols.len()) {
+        let symbol = object.symbols[i];
+        if (symbol.name == name && symbol.has_section) {
+            let placement = extra_placements[object_index][symbol.section];
+            if (placement.has) {
+                return placement.offset + symbol.value;
+            }
+            return 0 - 1;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+fn link_join_comma(items: [String]) -> String {
+    var out = "";
+    var i = 0;
+    while (i < items.len()) {
+        if (i > 0) {
+            out = out + ", ";
+        }
+        out = out + items[i];
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn link_elf(options: lk::LinkOptions) -> Result<lk::LinkSummary, Error> {
+    lk::link_validate_elf_target(options.target)?;
+    if (options.inputs.len() == 0) {
+        return err(Error::new("no input files"));
+    }
+    let paths = lk::link_sorted_unique_paths(options.inputs);
+
+    var loaded: [lk::LoadedObject] = [];
+    var archives: [lk::ArchiveGroup] = [];
+    lk::link_load_inputs_elf(paths, &var loaded, &var archives)?;
+
+    let input_object_count = loaded.len();
+    var defined = lk::link_defined_new();
+    var i = 0;
+    while (i < loaded.len()) {
+        lk::link_define_object_symbols(loaded[i].origin, i, loaded[i].object,
+            &var defined)?;
+        i = i + 1;
+    }
+
+    var has_entry = true;
+    var entry = "_start";
+    if (options.shared) {
+        if (options.has_entry) {
+            entry = options.entry;
+        } else {
+            has_entry = false;
+            entry = "";
+        }
+    } else if (options.has_entry) {
+        entry = options.entry;
+    }
+
+    let requested_exports = lk::link_sorted_unique(options.exports);
+    lk::link_pull_archives_elf(options, has_entry, entry, requested_exports,
+        &var loaded, &var archives, &var defined)?;
+
+    var needed = lk::link_collect_needed(has_entry, entry, &var loaded);
+    var dynamic_imports: [String] = [];
+    var needed_libraries: [String] = [];
+    var hard_missing: [String] = [];
+    i = 0;
+    while (i < needed.len()) {
+        let name = needed[i];
+        if (!lk::link_defined_contains(&var defined, name)) {
+            if (lk::link_is_libc_import(name)) {
+                dynamic_imports.push(name);
+                lk::link_set_add(&var needed_libraries, "libc.so.6");
+            } else {
+                let declared = lk::link_declared_elf_library(options, name)?;
+                if (declared.found) {
+                    dynamic_imports.push(name);
+                    if (declared.allow.has_library) {
+                        lk::link_set_add(&var needed_libraries, declared.allow.library);
+                    } else {
+                        lk::link_set_add(&var needed_libraries, "libc.so.6");
+                    }
+                } else {
+                    hard_missing.push(name);
+                }
+            }
+        }
+        i = i + 1;
+    }
+    if (hard_missing.len() > 0) {
+        return err(Error::new("undefined symbol: " + link_join_comma(hard_missing)));
+    }
+    let libraries = needed_libraries;
+    let dynamic = dynamic_imports.len() > 0;
+
+    var shared_exports: [String] = [];
+    if (options.shared) {
+        var names: [String] = [];
+        i = 0;
+        while (i < defined.names.len()) {
+            let name = defined.names[i];
+            let slot = lk::link_defined_find(&var defined, name);
+            if (slot >= 0 && defined.loc_object[slot] < input_object_count) {
+                lk::link_set_add(&var names, name);
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < requested_exports.len()) {
+            let name = requested_exports[i];
+            if (lk::link_defined_contains(&var defined, name)) {
+                lk::link_set_add(&var names, name);
+            }
+            i = i + 1;
+        }
+        if (names.len() == 0) {
+            return err(Error::new(
+                "shared object has no exported symbols (no global definitions in the input objects)"));
+        }
+        shared_exports = names;
+    }
+
+    // Merge input sections into .text / .rodata / .data.
+    var outputs: [LinkOutputSection] = [];
+    outputs.push(link_output_new());
+    outputs.push(link_output_new());
+    outputs.push(link_output_new());
+    var placements_list: [[lk::LinkPlacement]] = [];
+    var oi = 0;
+    while (oi < loaded.len()) {
+        let object = loaded[oi].object;
+        var placement: [lk::LinkPlacement] = [];
+        var s = 0;
+        while (s < object.sections.len()) {
+            placement.push(lk::link_placement_none());
+            s = s + 1;
+        }
+        let order = objr::obj_ordered_sections(object);
+        var k = 0;
+        while (k < order.len()) {
+            let section_index = order[k];
+            let section = object.sections[section_index];
+            let out_index = lk::link_output_index_for_kind(section.kind);
+            if (out_index >= 0) {
+                var out = outputs[out_index];
+                var align = section.align;
+                if (align < 1) {
+                    align = 1;
+                }
+                if (out.align < align) {
+                    out.align = align;
+                }
+                let offset = lk::link_align_up(out.data.len(), align);
+                lk::link_resize_zeros(&var out.data, offset);
+                placement.set(section_index, lk::LinkPlacement {
+                    has: true,
+                    index: out_index,
+                    offset: offset,
+                });
+                lk::link_append(&var out.data, section.data);
+                outputs.set(out_index, out);
+            }
+            k = k + 1;
+        }
+        placements_list.push(placement);
+        oi = oi + 1;
+    }
+
+    // Merge file-only sections (.debug_*, .eh_frame) by name.
+    var extras: [LinkExtraSection] = [];
+    var extra_names: [String] = [];
+    var extra_placements_list: [[lk::LinkPlacement]] = [];
+    oi = 0;
+    while (oi < loaded.len()) {
+        let object = loaded[oi].object;
+        var placement: [lk::LinkPlacement] = [];
+        var s = 0;
+        while (s < object.sections.len()) {
+            placement.push(lk::link_placement_none());
+            s = s + 1;
+        }
+        let order = objr::obj_ordered_sections(object);
+        var k = 0;
+        while (k < order.len()) {
+            let section_index = order[k];
+            let section = object.sections[section_index];
+            if (section.kind == 7 || section.kind == 6) {
+                var extra_index = 0 - 1;
+                var e = 0;
+                while (e < extra_names.len()) {
+                    if (extra_names[e] == section.name) {
+                        extra_index = e;
+                    }
+                    e = e + 1;
+                }
+                if (extra_index < 0) {
+                    extra_names.push(section.name);
+                    extras.push(LinkExtraSection {
+                        name: section.name,
+                        align: 1,
+                        data: lk::link_zeros(0),
+                    });
+                    extra_index = extras.len() - 1;
+                }
+                var extra = extras[extra_index];
+                var align = section.align;
+                if (align < 1) {
+                    align = 1;
+                }
+                if (extra.align < align) {
+                    extra.align = align;
+                }
+                let offset = lk::link_align_up(extra.data.len(), align);
+                lk::link_resize_zeros(&var extra.data, offset);
+                placement.set(section_index, lk::LinkPlacement {
+                    has: true,
+                    index: extra_index,
+                    offset: offset,
+                });
+                lk::link_append(&var extra.data, section.data);
+                extras.set(extra_index, extra);
+            }
+            k = k + 1;
+        }
+        extra_placements_list.push(placement);
+        oi = oi + 1;
+    }
+
+    var rela_dyn_count = 0;
+    if (options.shared) {
+        oi = 0;
+        while (oi < loaded.len()) {
+            let object = loaded[oi].object;
+            var s = 0;
+            while (s < object.sections.len()) {
+                if (placements_list[oi][s].has) {
+                    let section = object.sections[s];
+                    var r = 0;
+                    while (r < section.relocs.len()) {
+                        if (section.relocs[r].kind == 2) {
+                            rela_dyn_count = rela_dyn_count + 1;
+                        }
+                        r = r + 1;
+                    }
+                }
+                s = s + 1;
+            }
+            oi = oi + 1;
+        }
+    }
+
+    var has_dynamic_tables = false;
+    var dynamic_tables = link_dynamic_tables_new();
+    if (dynamic && !options.shared) {
+        dynamic_tables = link_prepare_dynamic_tables(&var outputs, dynamic_imports, libraries);
+        has_dynamic_tables = true;
+    }
+    var has_shared_tables = false;
+    var shared_tables = link_shared_tables_new();
+    if (options.shared) {
+        shared_tables = link_prepare_shared_tables(&var outputs, shared_exports,
+            dynamic_imports, libraries, rela_dyn_count);
+        has_shared_tables = true;
+    }
+
+    var base_address: Int = 4194304;
+    if (options.shared) {
+        base_address = 0;
+    }
+    let text_size = outputs[0].data.len();
+    let rodata_size = outputs[1].data.len();
+    let data_size = outputs[2].data.len();
+    var load_count = 0;
+    var s3 = 0;
+    while (s3 < 3) {
+        if (outputs[s3].data.len() > 0) {
+            load_count = load_count + 1;
+        }
+        s3 = s3 + 1;
+    }
+    var phnum = load_count + 1;
+    if (options.shared) {
+        phnum = load_count + 3;
+    } else if (has_dynamic_tables) {
+        phnum = phnum + 3;
+    }
+    var cursor = lk::link_align_up(64 + phnum * 56, 4096);
+    if (text_size > 0) {
+        var out = outputs[0];
+        out.offset = cursor;
+        out.vaddr = base_address + cursor;
+        outputs.set(0, out);
+        cursor = lk::link_align_up(cursor + text_size, 4096);
+    }
+    if (rodata_size > 0) {
+        var out = outputs[1];
+        out.offset = cursor;
+        out.vaddr = base_address + cursor;
+        outputs.set(1, out);
+        cursor = lk::link_align_up(cursor + rodata_size, 4096);
+    }
+    if (data_size > 0) {
+        var out = outputs[2];
+        out.offset = cursor;
+        out.vaddr = base_address + cursor;
+        outputs.set(2, out);
+    }
+
+    var output_section_index: [Int] = [];
+    output_section_index.push(0);
+    output_section_index.push(0);
+    output_section_index.push(0);
+    var next_section = 1;
+    s3 = 0;
+    while (s3 < 3) {
+        if (outputs[s3].data.len() > 0) {
+            output_section_index.set(s3, next_section);
+            next_section = next_section + 1;
+        }
+        s3 = s3 + 1;
+    }
+
+    var plt_addresses = link_map_empty();
+    if (has_shared_tables) {
+        plt_addresses = link_finalize_shared_tables(&var outputs, shared_tables,
+            &var defined, placements_list, output_section_index)?;
+    } else if (has_dynamic_tables) {
+        plt_addresses = link_finalize_dynamic_tables(&var outputs, dynamic_tables)?;
+    }
+
+    // Apply relocations grouped by output section (one copy in/out).
+    var relative_offsets: [Int] = [];
+    var relative_addends: [Int] = [];
+    var out_index = 0;
+    while (out_index < 3) {
+        var out = outputs[out_index];
+        var data = out.data;
+        oi = 0;
+        while (oi < loaded.len()) {
+            let object = loaded[oi].object;
+            let origin = loaded[oi].origin;
+            var sec_index = 0;
+            while (sec_index < object.sections.len()) {
+                let placement = placements_list[oi][sec_index];
+                if (placement.has && placement.index == out_index) {
+                    let section = object.sections[sec_index];
+                    var r = 0;
+                    while (r < section.relocs.len()) {
+                        let reloc = section.relocs[r];
+                        var address = link_resolve_address(reloc.symbol, oi, loaded,
+                            placements_list, outputs, &var defined);
+                        if (address < 0) {
+                            let plt = link_map_find(plt_addresses, reloc.symbol);
+                            if (plt >= 0) {
+                                if (reloc.kind == 0
+                                    || reloc.kind == 1) {
+                                    address = plt;
+                                } else {
+                                    return err(Error::new("dynamic import `" + reloc.symbol
+                                        + "` referenced by a data relocation in " + origin
+                                        + " (only call-site imports are supported)"));
+                                }
+                            } else {
+                                return err(Error::new("undefined symbol `" + reloc.symbol
+                                    + "` referenced by " + origin));
+                            }
+                        }
+                        let patch_offset = placement.offset + reloc.offset;
+                        var value = 0;
+                        if (reloc.kind == 0 || reloc.kind == 1) {
+                            let p = out.vaddr + patch_offset;
+                            let displacement = address + reloc.addend - p;
+                            if (displacement < 0 - 2147483648 || displacement > 2147483647) {
+                                return err(Error::new("relocation overflow for `"
+                                    + reloc.symbol + "` in " + origin + ": "
+                                    + displacement.to_string() + " does not fit in 32 bits"));
+                            }
+                            value = displacement & 4294967295;
+                        } else if (reloc.kind == 2) {
+                            if (options.shared) {
+                                relative_offsets.push(out.vaddr + patch_offset);
+                                relative_addends.push(address + reloc.addend);
+                            }
+                            value = address + reloc.addend;
+                        } else if (reloc.kind == 3
+                            || reloc.kind == 4) {
+                            if (options.shared) {
+                                return err(Error::new("absolute 32-bit relocation for `"
+                                    + reloc.symbol + "` in " + origin
+                                    + " is not supported in shared objects"));
+                            }
+                            let absolute = address + reloc.addend;
+                            if (absolute < 0 || absolute > 4294967295) {
+                                return err(Error::new("relocation overflow for `"
+                                    + reloc.symbol + "` in " + origin + ": "
+                                    + absolute.to_string() + " does not fit in 32 bits"));
+                            }
+                            value = absolute;
+                        } else {
+                            return err(Error::new("unsupported relocation kind SECREL for `"
+                                + reloc.symbol + "` in " + origin));
+                        }
+                        lk::link_write_patched(&var data, patch_offset, reloc.kind, value,
+                            reloc.symbol)?;
+                        r = r + 1;
+                    }
+                }
+                sec_index = sec_index + 1;
+            }
+            oi = oi + 1;
+        }
+        out.data = data;
+        outputs.set(out_index, out);
+        out_index = out_index + 1;
+    }
+
+    // Resolve relocations inside file-only sections.
+    var ei = 0;
+    while (ei < extras.len()) {
+        var extra = extras[ei];
+        var data = extra.data;
+        oi = 0;
+        while (oi < loaded.len()) {
+            let object = loaded[oi].object;
+            let origin = loaded[oi].origin;
+            var sec_index = 0;
+            while (sec_index < object.sections.len()) {
+                let placement = extra_placements_list[oi][sec_index];
+                if (placement.has && placement.index == ei) {
+                    let section = object.sections[sec_index];
+                    var r = 0;
+                    while (r < section.relocs.len()) {
+                        let reloc = section.relocs[r];
+                        let patch_offset = placement.offset + reloc.offset;
+                        var value = 0;
+                        if (reloc.kind == 5) {
+                            let offset = link_resolve_extra_offset(reloc.symbol, oi,
+                                loaded, extra_placements_list);
+                            if (offset < 0) {
+                                return err(Error::new("undefined symbol `" + reloc.symbol
+                                    + "` referenced by debug section " + section.name
+                                    + " in " + origin));
+                            }
+                            let v = offset + reloc.addend;
+                            if (v < 0 || v > 4294967295) {
+                                return err(Error::new("section-relative relocation for `"
+                                    + reloc.symbol + "` in " + origin
+                                    + " does not fit in 32 bits"));
+                            }
+                            value = v;
+                        } else {
+                            let address = link_resolve_address(reloc.symbol, oi, loaded,
+                                placements_list, outputs, &var defined);
+                            if (address < 0) {
+                                return err(Error::new("undefined symbol `" + reloc.symbol
+                                    + "` referenced by debug section " + section.name
+                                    + " in " + origin));
+                            }
+                            if (reloc.kind == 2) {
+                                value = address + reloc.addend;
+                            } else if (reloc.kind == 0
+                                || reloc.kind == 1) {
+                                let displacement = address + reloc.addend - patch_offset;
+                                if (displacement < 0 - 2147483648
+                                    || displacement > 2147483647) {
+                                    return err(Error::new("relocation overflow for `"
+                                        + reloc.symbol + "` in " + origin));
+                                }
+                                value = displacement & 4294967295;
+                            } else {
+                                return err(Error::new(
+                                    "unsupported relocation kind in debug section "
+                                    + section.name));
+                            }
+                        }
+                        lk::link_write_patched(&var data, patch_offset, reloc.kind, value,
+                            reloc.symbol)?;
+                        r = r + 1;
+                    }
+                }
+                sec_index = sec_index + 1;
+            }
+            oi = oi + 1;
+        }
+        extra.data = data;
+        extras.set(ei, extra);
+        ei = ei + 1;
+    }
+
+    if (has_shared_tables) {
+        if (shared_tables.rela_dyn_count != relative_offsets.len()) {
+            return err(Error::new("internal: relative relocation count mismatch"));
+        }
+        if (relative_offsets.len() > 0) {
+            // Sort by offset (insertion sort).
+            var a = 1;
+            while (a < relative_offsets.len()) {
+                let key_offset = relative_offsets[a];
+                let key_addend = relative_addends[a];
+                var b = a - 1;
+                while (b >= 0 && relative_offsets[b] > key_offset) {
+                    relative_offsets.set(b + 1, relative_offsets[b]);
+                    relative_addends.set(b + 1, relative_addends[b]);
+                    b = b - 1;
+                }
+                relative_offsets.set(b + 1, key_offset);
+                relative_addends.set(b + 1, key_addend);
+                a = a + 1;
+            }
+            var rela = lk::link_zeros(24 * relative_offsets.len());
+            var ri = 0;
+            while (ri < relative_offsets.len()) {
+                let at = 24 * ri;
+                lk::link_put_u64(&var rela, at, relative_offsets[ri]);
+                lk::link_put_u64(&var rela, at + 8, 8);
+                lk::link_put_u64(&var rela, at + 16, relative_addends[ri]);
+                ri = ri + 1;
+            }
+            var ro = outputs[1];
+            lk::link_write_at(&var ro.data, shared_tables.rela_dyn_offset, rela)?;
+            outputs.set(1, ro);
+        }
+    }
+
+    var entry_address = 0;
+    if (has_entry) {
+        let slot = lk::link_defined_find(&var defined, entry);
+        if (slot < 0) {
+            return err(Error::new("undefined entry symbol `" + entry + "`"));
+        }
+        let placement = placements_list[defined.loc_object[slot]][defined.loc_section[slot]];
+        if (!placement.has) {
+            return err(Error::new("undefined entry symbol `" + entry + "`"));
+        }
+        entry_address = outputs[placement.index].vaddr + placement.offset
+            + defined.loc_value[slot];
+    }
+
+    var segments: [LinkLoadSegment] = [];
+    var seg_index = 0;
+    while (seg_index < 3) {
+        let output = outputs[seg_index];
+        if (output.data.len() > 0) {
+            var flags: Int = 6;
+            if (seg_index == 0) {
+                flags = 5;
+            } else if (seg_index == 1) {
+                flags = 4;
+            }
+            segments.push(LinkLoadSegment {
+                offset: output.offset,
+                vaddr: output.vaddr,
+                filesz: output.data.len(),
+                memsz: output.data.len(),
+                flags: flags,
+                data: output.data,
+            });
+        }
+        seg_index = seg_index + 1;
+    }
+
+    var file_sections: [LinkFileSection] = [];
+    ei = 0;
+    while (ei < extras.len()) {
+        let extra = extras[ei];
+        var align = extra.align;
+        if (align < 1) {
+            align = 1;
+        }
+        file_sections.push(LinkFileSection {
+            name: extra.name,
+            align: align,
+            data: extra.data,
+        });
+        ei = ei + 1;
+    }
+
+    var image: [UInt8] = [];
+    if (has_shared_tables) {
+        if (file_sections.len() > 0) {
+            return err(Error::new(
+                "debug/unwind sections are not supported in shared objects yet"));
+        }
+        let has_imports = shared_tables.imports.len() > 0;
+        var load_sections = 0;
+        var ls = 0;
+        while (ls < 3) {
+            if (outputs[ls].data.len() > 0) {
+                load_sections = load_sections + 1;
+            }
+            ls = ls + 1;
+        }
+        let dynsym_index = 1 + load_sections + 1;
+        let dynstr_index = dynsym_index + 1;
+        var specs: [LinkSectionSpec] = [];
+        ls = 0;
+        while (ls < 3) {
+            let output = outputs[ls];
+            if (output.data.len() > 0) {
+                var name = ".data";
+                var flags = 3;
+                var align = 8;
+                if (ls == 0) {
+                    name = ".text";
+                    flags = 6;
+                    align = 16;
+                } else if (ls == 1) {
+                    name = ".rodata";
+                    flags = 2;
+                    align = 8;
+                }
+                specs.push(LinkSectionSpec {
+                    name: name,
+                    sh_type: 1,
+                    sh_flags: flags,
+                    addr: output.vaddr,
+                    offset: output.offset,
+                    size: output.data.len(),
+                    link: 0,
+                    info: 0,
+                    align: align,
+                    entsize: 0,
+                });
+            }
+            ls = ls + 1;
+        }
+        specs.push(LinkSectionSpec {
+            name: ".dynamic",
+            sh_type: 6,
+            sh_flags: 2,
+            addr: outputs[1].vaddr + shared_tables.dynamic_offset,
+            offset: outputs[1].offset + shared_tables.dynamic_offset,
+            size: 16 * shared_tables.dynamic_count,
+            link: dynstr_index,
+            info: 0,
+            align: 8,
+            entsize: 16,
+        });
+        specs.push(LinkSectionSpec {
+            name: ".dynsym",
+            sh_type: 11,
+            sh_flags: 2,
+            addr: outputs[1].vaddr + shared_tables.dynsym_offset,
+            offset: outputs[1].offset + shared_tables.dynsym_offset,
+            size: 24 * shared_tables.dynsym_count,
+            link: dynstr_index,
+            info: 1,
+            align: 8,
+            entsize: 24,
+        });
+        specs.push(LinkSectionSpec {
+            name: ".dynstr",
+            sh_type: 3,
+            sh_flags: 2,
+            addr: outputs[1].vaddr + shared_tables.dynstr_offset,
+            offset: outputs[1].offset + shared_tables.dynstr_offset,
+            size: shared_tables.dynstr_len,
+            link: 0,
+            info: 0,
+            align: 1,
+            entsize: 0,
+        });
+        specs.push(LinkSectionSpec {
+            name: ".hash",
+            sh_type: 5,
+            sh_flags: 2,
+            addr: outputs[1].vaddr + shared_tables.hash_offset,
+            offset: outputs[1].offset + shared_tables.hash_offset,
+            size: 4 * (2 + 101 + shared_tables.dynsym_count),
+            link: dynsym_index,
+            info: 0,
+            align: 4,
+            entsize: 4,
+        });
+        if (has_imports) {
+            specs.push(LinkSectionSpec {
+                name: ".rela.plt",
+                sh_type: 4,
+                sh_flags: 2,
+                addr: outputs[1].vaddr + shared_tables.rela_plt_offset,
+                offset: outputs[1].offset + shared_tables.rela_plt_offset,
+                size: 24 * shared_tables.imports.len(),
+                link: dynsym_index,
+                info: 0,
+                align: 8,
+                entsize: 24,
+            });
+        }
+        if (shared_tables.rela_dyn_count > 0) {
+            specs.push(LinkSectionSpec {
+                name: ".rela.dyn",
+                sh_type: 4,
+                sh_flags: 2,
+                addr: outputs[1].vaddr + shared_tables.rela_dyn_offset,
+                offset: outputs[1].offset + shared_tables.rela_dyn_offset,
+                size: 24 * shared_tables.rela_dyn_count,
+                link: dynsym_index,
+                info: 0,
+                align: 8,
+                entsize: 24,
+            });
+        }
+        let aux = LinkAuxRegion {
+            offset: outputs[1].offset + shared_tables.dynamic_offset,
+            vaddr: outputs[1].vaddr + shared_tables.dynamic_offset,
+            filesz: 16 * shared_tables.dynamic_count,
+        };
+        image = link_write_shared_object(entry_address, segments, aux, specs)?;
+    } else if (has_dynamic_tables) {
+        let interp: LinkAuxRegion = LinkAuxRegion {
+            offset: outputs[1].offset + dynamic_tables.interp_offset,
+            vaddr: outputs[1].vaddr + dynamic_tables.interp_offset,
+            filesz: 28,
+        };
+        let dynamic_region: LinkAuxRegion = LinkAuxRegion {
+            offset: outputs[1].offset + dynamic_tables.dynamic_offset,
+            vaddr: outputs[1].vaddr + dynamic_tables.dynamic_offset,
+            filesz: 16 * dynamic_tables.dynamic_count,
+        };
+        image = link_write_image(entry_address, segments, true, 4194304,
+            true, interp, true, dynamic_region, file_sections)?;
+    } else {
+        let empty_region: LinkAuxRegion = LinkAuxRegion { offset: 0, vaddr: 0, filesz: 0 };
+        image = link_write_image(entry_address, segments, false, 0, false, empty_region,
+            false, empty_region, file_sections)?;
+    }
+
+    match (fs::write_bytes(options.output, image)) {
+        case ok(_) => {}
+        case err(error) => {
+            return err(Error::new("cannot write " + options.output + ": "
+                + error.message));
+        }
+    }
+
+    // Summary symbols, sorted by name.
+    var sym_names: [String] = [];
+    var sym_addrs: [Int] = [];
+    i = 0;
+    while (i < defined.names.len()) {
+        let name = defined.names[i];
+        let slot = lk::link_defined_find(&var defined, name);
+        if (slot >= 0) {
+            let placement = placements_list[defined.loc_object[slot]][defined.loc_section[slot]];
+            if (placement.has) {
+                sym_names.push(name);
+                sym_addrs.push(outputs[placement.index].vaddr + placement.offset
+                    + defined.loc_value[slot]);
+            }
+        }
+        i = i + 1;
+    }
+    var a2 = 1;
+    while (a2 < sym_names.len()) {
+        let key_name = sym_names[a2];
+        let key_addr = sym_addrs[a2];
+        var b2 = a2 - 1;
+        while (b2 >= 0 && sym_names[b2] > key_name) {
+            sym_names.set(b2 + 1, sym_names[b2]);
+            sym_addrs.set(b2 + 1, sym_addrs[b2]);
+            b2 = b2 - 1;
+        }
+        sym_names.set(b2 + 1, key_name);
+        sym_addrs.set(b2 + 1, key_addr);
+        a2 = a2 + 1;
+    }
+
+    return ok(lk::LinkSummary {
+        entry: entry,
+        entry_address: entry_address,
+        text_size: text_size,
+        rodata_size: rodata_size,
+        data_size: data_size,
+        symbol_names: sym_names,
+        symbol_addrs: sym_addrs,
+        dynamic_imports: dynamic_imports,
+        shared: options.shared,
+        exports: shared_exports,
+    });
+}

@@ -13,7 +13,7 @@
 //! linker members (big-endian first, little-endian second), a `//` long-name
 //! table for members that do not fit the 16-byte header field, and zeroed
 //! timestamps/owner fields. The reader accepts both COFF and GNU archives so
-//! `tess-link` can consume either container.
+//! `tessrc-link` can consume either container.
 
 use crate::obj::ObjectFile;
 
@@ -30,7 +30,7 @@ pub struct ArchiveMember {
 /// Read a System V/GNU `ar` archive into its members (v0.5 M22A).
 ///
 /// The GNU `/` symbol index and `//` long-name table are skipped; the writer in
-/// this module only emits short names, which is the subset `tess-link` needs.
+/// this module only emits short names, which is the subset `tessrc-link` needs.
 pub fn read_archive(bytes: &[u8]) -> Result<Vec<ArchiveMember>, String> {
     if !bytes.starts_with(GLOBAL_MAGIC) {
         return Err("not an ar archive (missing `!<arch>` magic)".to_string());

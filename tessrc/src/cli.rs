@@ -2513,7 +2513,7 @@ fn prepare_plugins(
 }
 
 /// `--rebuild-runtime`: refresh the prebuilt archive before a compile. The
-/// default link path uses `tess-link` and the self-hosted runtime archive.
+/// default link path uses `tessrc-link` and the self-hosted runtime archive.
 fn rebuild_runtime_if_requested(options: &Options) -> Result<Option<u8>, String> {
     if !options.rebuild_runtime {
         return Ok(None);
@@ -3508,14 +3508,14 @@ fn run_link(paths: &[String], options: &Options) -> Result<u8, String> {
             Ok(0)
         }
         Err(message) => {
-            eprintln!("tess-link: error: {message}");
+            eprintln!("tessrc-link: error: {message}");
             Ok(2)
         }
     }
 }
 
 /// Compile a restricted Windows resource script into a COFF `.rsrc` object
-/// (v0.5 M22L). The object is linked into PE32+ output by `tess-link`.
+/// (v0.5 M22L). The object is linked into PE32+ output by `tessrc-link`.
 fn run_res(paths: &[String], options: &Options) -> Result<u8, String> {
     if paths.len() != 1 {
         return Err("`res` expects exactly one resource script".to_string());
@@ -3534,7 +3534,7 @@ fn run_res(paths: &[String], options: &Options) -> Result<u8, String> {
             Ok(0)
         }
         Err(message) => {
-            eprintln!("tess-res: error: {message}");
+            eprintln!("tessrc-res: error: {message}");
             Ok(2)
         }
     }

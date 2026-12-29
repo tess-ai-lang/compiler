@@ -17,7 +17,7 @@ fn tessrc() -> Command {
 }
 
 fn tess_link() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_tess-link"))
+    Command::new(env!("CARGO_BIN_EXE_tessrc-link"))
 }
 
 fn runtime_dir() -> PathBuf {
@@ -32,7 +32,7 @@ fn temp_dir(label: &str) -> PathBuf {
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     let dir =
-        std::env::temp_dir().join(format!("tess-link-{label}-{}-{stamp}", std::process::id()));
+        std::env::temp_dir().join(format!("tessrc-link-{label}-{}-{stamp}", std::process::id()));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }

@@ -1,6 +1,6 @@
 //! Self-hosted ELF64 linker (v0.5 M22A/M22B).
 //!
-//! `tess-link` consumes ELF64 `ET_REL` objects and GNU `ar` archives, resolves
+//! `tessrc-link` consumes ELF64 `ET_REL` objects and GNU `ar` archives, resolves
 //! global symbols (pulling archive members on demand), applies the relocation
 //! kinds emitted by the M20 assembler and writes an `ET_EXEC` image. No system
 //! linker, `cc` or `ld` is invoked.
@@ -23,7 +23,7 @@
 //! stub plus one `jmp GOT` / `push index` / `jmp PLT0` stub per import, with
 //! `R_X86_64_JUMP_SLOT` relocations applied on first call instead of
 //! `DF_BIND_NOW`. Unsupported Windows features (debug/unwind input sections)
-//! fail closed with `E4020` or a stable `tess-link: error:` message instead of
+//! fail closed with `E4020` or a stable `tessrc-link: error:` message instead of
 //! falling back to a system tool.
 
 pub mod elf;
@@ -486,7 +486,7 @@ fn link_elf(options: &LinkOptions) -> Result<LinkSummary, String> {
     }
 
     // Merge file-only sections (`.debug_*`, `.eh_frame`) by name. They are not
-    // loaded into memory; `tess-link` patches address operands with the final
+    // loaded into memory; `tessrc-link` patches address operands with the final
     // virtual addresses and writes them after the load segments.
     let mut extras: Vec<ExtraSection> = Vec::new();
     let mut extra_index: BTreeMap<String, usize> = BTreeMap::new();
@@ -1643,7 +1643,7 @@ fn parse_archive_member(path: &Path, member: ArchiveMember) -> Result<ArchiveMem
 fn require_elf(object: &ObjectFile, path: &Path) -> Result<(), String> {
     if object.format != ObjectFormat::Elf64 {
         return Err(format!(
-            "{}: only ELF64 relocatable objects are supported by `tess-link` (M22A)",
+            "{}: only ELF64 relocatable objects are supported by `tessrc-link` (M22A)",
             path.display()
         ));
     }

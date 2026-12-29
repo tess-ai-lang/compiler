@@ -1,11 +1,11 @@
 //! M23C integration tests: builtin std runtime mappings and the bootstrap
-//! `build`/`run` wiring through `tess-link` (first M23C slice).
+//! `build`/`run` wiring through `tessrc-link` (first M23C slice).
 //!
 //! The reference compiler must be able to build the whole `tessc`
 //! module graph through the self-developed MIR/assembler/object/link path
 //! (no `as`/`cc`, empty `PATH`), and the resulting binary must accept its own
 //! source graph with zero diagnostics. The same binary then builds a small
-//! fixture by writing its own object and invoking `tess-link` with the
+//! fixture by writing its own object and invoking `tessrc-link` with the
 //! prebuilt runtime archive, and the linked executable must run.
 
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -141,7 +141,7 @@ fn self_hosted_build_links_and_runs() {
         .arg("-o")
         .arg(&app)
         .arg(&source)
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", &archive)
         .output()
         .expect("run self-hosted build");
@@ -308,7 +308,7 @@ fn reference_test_asm(source: &str, target: &str) -> String {
 
 fn bootstrap_test_command(tess: &Path) -> Command {
     let mut command = Command::new(tess);
-    command.env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"));
+    command.env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"));
     command.env("TESS_RUNTIME_ARCHIVE", runtime_archive());
     command
 }
@@ -413,13 +413,13 @@ fn bootstrap_test_selector_rejects_unknown_case() {
     fs::write(&object_path, object.write().expect("write object")).expect("write object");
 
     let executable = dir.join("tests");
-    let link = Command::new(env!("CARGO_BIN_EXE_tess-link"))
+    let link = Command::new(env!("CARGO_BIN_EXE_tessrc-link"))
         .arg("-o")
         .arg(&executable)
         .arg(&object_path)
         .arg(runtime_archive())
         .output()
-        .expect("run tess-link");
+        .expect("run tessrc-link");
     assert!(
         link.status.success(),
         "test link failed:\n{}",
@@ -578,7 +578,7 @@ fn bootstrap_program_runs_with_bootstrap_runtime() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", archive)
         .output()
         .expect("run bootstrap build");
@@ -610,7 +610,7 @@ fn bootstrap_program_runs_with_bootstrap_runtime() {
         .arg(&panic_app)
         .arg(&panic_source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", archive)
         .output()
         .expect("run bootstrap build");
@@ -810,7 +810,7 @@ fn build_and_run_bootstrap(compiler: &Path, source: &Path, app: &Path) -> String
         .arg(app)
         .arg(source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -2343,7 +2343,7 @@ fn bootstrap_std_fs_runs() {
         .arg(&boot_app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -2473,7 +2473,7 @@ fn bootstrap_std_process_runs() {
         .arg(&boot_app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -2602,7 +2602,7 @@ fn bootstrap_std_dynlib_runs() {
         .arg(&boot_app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -2746,7 +2746,7 @@ fn bootstrap_std_io_runs() {
         .arg(&boot_app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -4047,7 +4047,7 @@ fn bootstrap_generic_enum_runs() {
         .arg(&boot_app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -5236,7 +5236,7 @@ fn bootstrap_map_reclaim_releases_objects_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -5383,7 +5383,7 @@ fn bootstrap_agg_map_reclaim_releases_carried_maps_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -5535,7 +5535,7 @@ fn bootstrap_nested_agg_map_reclaim_releases_carried_maps_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -5689,7 +5689,7 @@ fn bootstrap_agg_array_map_reclaim_releases_elements_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -5844,7 +5844,7 @@ fn bootstrap_struct_enum_object_reclaim_releases_objects_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -6003,7 +6003,7 @@ fn bootstrap_option_result_object_reclaim_releases_objects_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -6157,7 +6157,7 @@ fn bootstrap_array_shell_reclaim_releases_shells_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -6311,7 +6311,7 @@ fn bootstrap_param_shell_reclaim_releases_shells_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -6460,7 +6460,7 @@ fn bootstrap_iter_shell_reclaim_releases_shells_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -6614,7 +6614,7 @@ fn bootstrap_arg_shell_reclaim_releases_shells_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -6769,7 +6769,7 @@ fn bootstrap_nested_shell_reclaim_releases_shells_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -6929,7 +6929,7 @@ fn bootstrap_struct_enum_array_shell_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -7084,7 +7084,7 @@ fn bootstrap_nested_struct_array_shell_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -7238,7 +7238,7 @@ fn bootstrap_nested_object_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -7389,7 +7389,7 @@ fn bootstrap_deep_nested_object_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -7547,7 +7547,7 @@ fn bootstrap_nested_object_reassign_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -7709,7 +7709,7 @@ fn bootstrap_nested_field_reassign_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -7872,7 +7872,7 @@ fn bootstrap_nested_field_path_reassign_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -8034,7 +8034,7 @@ fn bootstrap_nested_field_escape_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -8196,7 +8196,7 @@ fn bootstrap_match_payload_escape_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -8358,7 +8358,7 @@ fn bootstrap_borrow_root_escape_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -8521,7 +8521,7 @@ fn bootstrap_payload_extract_escape_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -8683,7 +8683,7 @@ fn bootstrap_call_arg_escape_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -8845,7 +8845,7 @@ fn bootstrap_container_escape_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -9008,7 +9008,7 @@ fn bootstrap_nested_field_write_escape_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -9171,7 +9171,7 @@ fn bootstrap_copy_field_escape_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -9333,7 +9333,7 @@ fn bootstrap_map_field_projection_escape_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -9494,7 +9494,7 @@ fn bootstrap_generic_call_arg_escape_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -9655,7 +9655,7 @@ fn bootstrap_array_field_return_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -9817,7 +9817,7 @@ fn bootstrap_array_payload_return_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -9977,7 +9977,7 @@ fn bootstrap_call_array_shell_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -10137,7 +10137,7 @@ fn bootstrap_indirect_call_array_shell_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -10298,7 +10298,7 @@ fn bootstrap_payload_extract_array_shell_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -10459,7 +10459,7 @@ fn bootstrap_payload_extract_clone_shell_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -10620,7 +10620,7 @@ fn bootstrap_discarded_array_shell_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -10782,7 +10782,7 @@ fn bootstrap_discarded_object_temp_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -10944,7 +10944,7 @@ fn bootstrap_discarded_payload_object_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -11108,7 +11108,7 @@ fn bootstrap_discarded_payload_enum_temp_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -11271,7 +11271,7 @@ fn bootstrap_discarded_payload_map_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -11434,7 +11434,7 @@ fn bootstrap_payload_extract_map_binding_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -11597,7 +11597,7 @@ fn bootstrap_call_arg_map_temp_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -11760,7 +11760,7 @@ fn bootstrap_method_receiver_map_temp_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -11922,7 +11922,7 @@ fn bootstrap_chained_payload_receiver_enum_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -12083,7 +12083,7 @@ fn bootstrap_method_result_map_temp_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -12245,7 +12245,7 @@ fn bootstrap_binding_payload_enum_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -12405,7 +12405,7 @@ fn bootstrap_array_receiver_temp_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -12566,7 +12566,7 @@ fn bootstrap_array_mut_receiver_temp_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -12727,7 +12727,7 @@ fn bootstrap_array_get_receiver_temp_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -12889,7 +12889,7 @@ fn bootstrap_array_get_agg_receiver_temp_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -13052,7 +13052,7 @@ fn bootstrap_array_get_map_receiver_temp_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -13215,7 +13215,7 @@ fn bootstrap_array_get_map_agg_receiver_temp_reclaim_releases_under_memory_cap()
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -13380,7 +13380,7 @@ fn bootstrap_array_get_nested_receiver_temp_reclaim_releases_under_memory_cap() 
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -13544,7 +13544,7 @@ fn bootstrap_array_get_json_receiver_temp_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -13708,7 +13708,7 @@ fn bootstrap_nested_array_element_temp_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -13872,7 +13872,7 @@ fn bootstrap_map_new_len_infer_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -14083,7 +14083,7 @@ fn bootstrap_fn_object_return_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -14244,7 +14244,7 @@ fn bootstrap_try_fresh_return_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -14405,7 +14405,7 @@ fn bootstrap_payload_object_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -14565,7 +14565,7 @@ fn bootstrap_trait_default_fresh_return_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -14724,7 +14724,7 @@ fn bootstrap_generic_fresh_return_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -14883,7 +14883,7 @@ fn bootstrap_generic_impl_fresh_return_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -15042,7 +15042,7 @@ fn bootstrap_local_fresh_return_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -15201,7 +15201,7 @@ fn bootstrap_field_receiver_fresh_return_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -15359,7 +15359,7 @@ fn bootstrap_index_receiver_fresh_return_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -15517,7 +15517,7 @@ fn bootstrap_call_return_receiver_fresh_return_reclaim_releases_under_memory_cap
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -15677,7 +15677,7 @@ fn bootstrap_payload_receiver_fresh_return_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -15834,7 +15834,7 @@ fn bootstrap_loop_match_binding_receiver_fresh_return_reclaim_releases_under_mem
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -16004,7 +16004,7 @@ fn bootstrap_option_sugar_enum_ctor_receiver_fresh_return_reclaim_releases_under
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -16174,7 +16174,7 @@ fn bootstrap_try_operator_receiver_fresh_return_reclaim_releases_under_memory_ca
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -16343,7 +16343,7 @@ fn bootstrap_reference_receiver_fresh_return_reclaim_releases_under_memory_cap(
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -16509,7 +16509,7 @@ fn bootstrap_unit_variant_path_receiver_fresh_return_reclaim_releases_under_memo
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -16675,7 +16675,7 @@ fn bootstrap_self_type_receiver_fresh_return_reclaim_releases_under_memory_cap(
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -16839,7 +16839,7 @@ fn bootstrap_generic_receiver_fresh_return_reclaim_releases_under_memory_cap(
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -17003,7 +17003,7 @@ fn bootstrap_alias_receiver_fresh_return_reclaim_releases_under_memory_cap(
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -17170,7 +17170,7 @@ fn bootstrap_array_method_receiver_fresh_return_reclaim_releases_under_memory_ca
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -17337,7 +17337,7 @@ fn bootstrap_generic_enum_constructor_receiver_fresh_return_reclaim_releases_und
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -17504,7 +17504,7 @@ fn bootstrap_method_generic_receiver_fresh_return_reclaim_releases_under_memory_
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -17661,7 +17661,7 @@ fn bootstrap_generic_fn_receiver_fresh_return_reclaim_releases_under_memory_cap(
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -17818,7 +17818,7 @@ fn bootstrap_generic_struct_literal_receiver_fresh_return_reclaim_releases_under
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -17975,7 +17975,7 @@ fn bootstrap_impl_generic_static_receiver_fresh_return_reclaim_releases_under_me
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -18131,7 +18131,7 @@ fn bootstrap_compound_generic_fn_receiver_fresh_return_reclaim_releases_under_me
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -18287,7 +18287,7 @@ fn bootstrap_compound_generic_context_receiver_fresh_return_reclaim_releases_und
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -18443,7 +18443,7 @@ fn bootstrap_impl_generic_method_generic_receiver_fresh_return_reclaim_releases_
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -18598,7 +18598,7 @@ fn bootstrap_generic_enum_composite_payload_receiver_fresh_return_reclaim_releas
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -18753,7 +18753,7 @@ fn bootstrap_fn_pointer_receiver_fresh_return_reclaim_releases_under_memory_cap(
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -18908,7 +18908,7 @@ fn bootstrap_map_transfer_alias_boundary_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -19063,7 +19063,7 @@ fn bootstrap_composite_generic_arg_receiver_fresh_return_reclaim_releases_under_
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -19218,7 +19218,7 @@ fn bootstrap_string_method_receiver_fresh_return_reclaim_releases_under_memory_c
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -19373,7 +19373,7 @@ fn bootstrap_array_scalar_method_receiver_fresh_return_reclaim_releases_under_me
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -19528,7 +19528,7 @@ fn bootstrap_option_result_primitive_method_receiver_fresh_return_reclaim_releas
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -19683,7 +19683,7 @@ fn bootstrap_map_method_receiver_fresh_return_reclaim_releases_under_memory_cap(
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -19838,7 +19838,7 @@ fn bootstrap_std_string_call_receiver_fresh_return_reclaim_releases_under_memory
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -19993,7 +19993,7 @@ fn bootstrap_unary_operator_receiver_fresh_return_reclaim_releases_under_memory_
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -20148,7 +20148,7 @@ fn bootstrap_binary_operator_receiver_fresh_return_reclaim_releases_under_memory
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -20303,7 +20303,7 @@ fn bootstrap_cast_literal_receiver_fresh_return_reclaim_releases_under_memory_ca
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -20458,7 +20458,7 @@ fn bootstrap_map_call_receiver_fresh_return_reclaim_releases_under_memory_cap() 
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -20613,7 +20613,7 @@ fn bootstrap_path_cli_call_receiver_fresh_return_reclaim_releases_under_memory_c
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -20768,7 +20768,7 @@ fn bootstrap_fs_io_call_receiver_fresh_return_reclaim_releases_under_memory_cap(
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -20923,7 +20923,7 @@ fn bootstrap_process_call_receiver_fresh_return_reclaim_releases_under_memory_ca
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -21078,7 +21078,7 @@ fn bootstrap_json_call_receiver_fresh_return_reclaim_releases_under_memory_cap()
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -21233,7 +21233,7 @@ fn bootstrap_dynlib_call_receiver_fresh_return_reclaim_releases_under_memory_cap
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -21449,7 +21449,7 @@ fn bootstrap_string_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");
@@ -21526,7 +21526,7 @@ fn bootstrap_string_fn_return_reclaim_releases_under_memory_cap() {
         .arg(&app)
         .arg(&source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap build");

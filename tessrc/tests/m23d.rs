@@ -113,7 +113,7 @@ fn build_stage1() -> PathBuf {
 }
 
 /// Build one compiler stage with another stage, using only the self-developed
-/// object writer plus `tess-link` (empty `PATH`, absolute tool paths).
+/// object writer plus `tessrc-link` (empty `PATH`, absolute tool paths).
 fn build_with(compiler: &Path, source: &Path, output: &Path) -> Output {
     let mut command = Command::new(compiler);
     command
@@ -122,7 +122,7 @@ fn build_with(compiler: &Path, source: &Path, output: &Path) -> Output {
         .arg(output)
         .arg(source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive());
     memguard::output_limited(&mut command, memory_cap_mb()).expect("run bootstrap build")
 }
@@ -220,7 +220,7 @@ fn bootstrap_stage2_and_stage3_reach_fixed_point() {
     assert_eq!(stage1_version, stage2_version, "stage1/stage2 version mismatch");
     assert_eq!(stage2_version, stage3_version, "stage2/stage3 version mismatch");
     assert!(
-        stage1_version.contains("0.6.22.0"),
+        stage1_version.contains("0.6.24.0"),
         "unexpected bootstrap version: {stage1_version:?}"
     );
 
@@ -419,7 +419,7 @@ fn cdylib_fixture(name: &str) -> PathBuf {
 }
 
 /// Build one cdylib fixture with the bootstrap compiler through the
-/// self-hosted MIR/object/`tess-link --shared` path. `PATH` is empty: no
+/// self-hosted MIR/object/`tessrc-link --shared` path. `PATH` is empty: no
 /// clang, `as` or `cc` may be involved.
 fn bootstrap_cdylib(compiler: &Path, name: &str, dist: &Path, extra: &[&str]) -> Output {
     fs::create_dir_all(dist.join(name)).expect("create cdylib dist dir");
@@ -434,7 +434,7 @@ fn bootstrap_cdylib(compiler: &Path, name: &str, dist: &Path, extra: &[&str]) ->
         .arg("-o")
         .arg(dist)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive());
     command.output().expect("run bootstrap cdylib build")
 }
@@ -591,7 +591,7 @@ fn bootstrap_plugin_build(
         .arg(output)
         .arg(source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive());
     command.output().expect("run bootstrap plugin build")
 }
@@ -623,7 +623,7 @@ fn bootstrap_plugin_matches_reference_and_runs() {
         let output_path = project.join("host").join("src").join("main");
         let main_source = project.join("host").join("src").join("main.tess");
 
-        // Bootstrap build through MIR + self-hosted assembler + `tess-link`.
+        // Bootstrap build through MIR + self-hosted assembler + `tessrc-link`.
         let boot = bootstrap_plugin_build(&paths.stage1, &project, &output_path,
             &main_source, &["--emit-asm"]);
         assert!(

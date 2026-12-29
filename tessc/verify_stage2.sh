@@ -16,7 +16,7 @@
 # Environment overrides:
 #   TESS_STAGE1            stage1 compiler (default: tessc/build/tessc)
 #   TESS_STAGE2_WORK       output directory (default: tessc/build/stage2)
-#   TESS_LINK              tess-link executable
+#   TESS_LINK              tessrc-link executable
 #   TESS_RUNTIME_ARCHIVE   prebuilt runtime archive
 #
 # Exit codes: 0 fixed point reached; 1 mismatch or self-check failure;
@@ -27,7 +27,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(dirname "$here")"
 
 stage1="${TESS_STAGE1:-$here/build/tessc}"
-tess_link="${TESS_LINK:-$root/tessrc/target/debug/tess-link}"
+tess_link="${TESS_LINK:-$root/tessrc/target/debug/tessrc-link}"
 archive="${TESS_RUNTIME_ARCHIVE:-$root/runtime/prebuilt/x86_64-unknown-linux-gnu/libtessrt.a}"
 work="${TESS_STAGE2_WORK:-$here/build/stage2}"
 entry="$here/src/90_main.tess"
@@ -37,7 +37,7 @@ if [[ ! -x "$stage1" ]]; then
     exit 2
 fi
 if [[ ! -x "$tess_link" ]]; then
-    echo "tess-link missing: $tess_link (run cargo build in tessrc/ first)" >&2
+    echo "tessrc-link missing: $tess_link (run cargo build in tessrc/ first)" >&2
     exit 2
 fi
 if [[ ! -f "$archive" ]]; then
@@ -69,7 +69,7 @@ build_stage() {
     local out="$2"
     local start end
     start="$(date +%s)"
-    # Empty PATH proves the self-developed object writer and tess-link are the
+    # Empty PATH proves the self-developed object writer and tessrc-link are the
     # only build tools involved (no as/cc/ld).
     if ! PATH="" TESS_LINK="$tess_link" TESS_RUNTIME_ARCHIVE="$archive" \
         "$compiler" build -o "$out" "$entry"; then

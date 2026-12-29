@@ -61,6 +61,14 @@ entry="$here/src/90_main.tess"
 "$tessrc" build -o "$exe" "$entry"
 echo "built $exe"
 
+# Tess language implementations of the companion tools.
+"$tessrc" build -o "$here/build/tessc-objdump" "$here/src/91_objdump.tess"
+echo "built $here/build/tessc-objdump"
+"$tessrc" build -o "$here/build/tessc-link" "$here/src/92_link.tess"
+echo "built $here/build/tessc-link"
+"$tessrc" build -o "$here/build/tessc-res" "$here/src/93_res.tess"
+echo "built $here/build/tessc-res"
+
 # Self-check: the bootstrap frontend must accept its own module graph.
 "$exe" --diag-digest "$entry"
 echo "self-check: no diagnostics"

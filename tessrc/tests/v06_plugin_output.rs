@@ -519,7 +519,7 @@ fn bootstrap_build(compiler: &Path, dir: &Path) -> Output {
         .args(["build", "--manifest", "tess.toml", "host/src/main.tess"])
         .current_dir(dir)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_DIR", runtime_dir())
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()

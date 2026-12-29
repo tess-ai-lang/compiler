@@ -1,0 +1,815 @@
+/// Shared linker model plus the self-hosted ELF64 linker (v0.5
+/// M22A/M22B/M22F/M22S), the Tess language implementation mirroring
+/// `tessrc/src/link/mod.rs` and `tessrc/src/link/elf.rs`.
+
+import "160_objread.tess" as objr;
+import "120_target.tess" as target;
+import std::fs;
+import std::string;
+
+pub const LINK_PF_X: Int = 1;
+pub const LINK_PF_W: Int = 2;
+pub const LINK_PF_R: Int = 4;
+
+const LINK_PAGE: Int = 4096;
+pub const LINK_BASE_ADDRESS: Int = 4194304;
+const LINK_HASH_BUCKETS: Int = 101;
+const LINK_GOT_RESERVED: Int = 3;
+
+pub const LINK_DT_NULL: Int = 0;
+pub const LINK_DT_NEEDED: Int = 1;
+pub const LINK_DT_PLTRELSZ: Int = 2;
+pub const LINK_DT_PLTGOT: Int = 3;
+pub const LINK_DT_HASH: Int = 4;
+pub const LINK_DT_STRTAB: Int = 5;
+pub const LINK_DT_SYMTAB: Int = 6;
+pub const LINK_DT_RELA: Int = 7;
+pub const LINK_DT_RELASZ: Int = 8;
+pub const LINK_DT_RELAENT: Int = 9;
+pub const LINK_DT_STRSZ: Int = 10;
+pub const LINK_DT_SYMENT: Int = 11;
+pub const LINK_DT_PLTREL: Int = 20;
+pub const LINK_DT_JMPREL: Int = 23;
+
+pub const LINK_R_X86_64_JUMP_SLOT: Int = 7;
+pub const LINK_R_X86_64_RELATIVE: Int = 8;
+
+const LINK_LINUX_TRIPLE: String = "x86_64-unknown-linux-gnu";
+
+pub struct LinkImportAllow {
+    pub var symbol: String,
+    pub var has_library: Bool,
+    pub var library: String,
+}
+
+pub struct LinkOptions {
+    pub var inputs: [String],
+    pub var output: String,
+    pub var target: String,
+    pub var has_entry: Bool,
+    pub var entry: String,
+    pub var print_map: Bool,
+    pub var shared: Bool,
+    pub var exports: [String],
+    pub var allow_imports: [LinkImportAllow],
+}
+
+pub struct LinkSummary {
+    pub var entry: String,
+    pub var entry_address: Int,
+    pub var text_size: Int,
+    pub var rodata_size: Int,
+    pub var data_size: Int,
+    pub var symbol_names: [String],
+    pub var symbol_addrs: [Int],
+    pub var dynamic_imports: [String],
+    pub var shared: Bool,
+    pub var exports: [String],
+}
+
+pub fn link_options_new() -> LinkOptions {
+    var inputs: [String] = [];
+    var exports: [String] = [];
+    var allow_imports: [LinkImportAllow] = [];
+    return LinkOptions {
+        inputs: inputs,
+        output: "a.out",
+        target: "",
+        has_entry: false,
+        entry: "",
+        print_map: false,
+        shared: false,
+        exports: exports,
+        allow_imports: allow_imports,
+    };
+}
+
+pub fn link_summary_empty() -> LinkSummary {
+    var empty: [String] = [];
+    var addrs: [Int] = [];
+    return LinkSummary {
+        entry: "",
+        entry_address: 0,
+        text_size: 0,
+        rodata_size: 0,
+        data_size: 0,
+        symbol_names: empty,
+        symbol_addrs: addrs,
+        dynamic_imports: empty,
+        shared: false,
+        exports: empty,
+    };
+}
+
+pub fn link_map_text(summary: LinkSummary) -> String {
+    var out = "entry " + summary.entry + " 0x" + link_hex(summary.entry_address) + "\n";
+    out = out + "segments text=" + summary.text_size.to_string()
+        + " rodata=" + summary.rodata_size.to_string()
+        + " data=" + summary.data_size.to_string() + "\n";
+    var i = 0;
+    if (summary.dynamic_imports.len() > 0) {
+        var joined = "";
+        while (i < summary.dynamic_imports.len()) {
+            if (i > 0) {
+                joined = joined + ",";
+            }
+            joined = joined + summary.dynamic_imports[i];
+            i = i + 1;
+        }
+        out = out + "imports " + joined + "\n";
+    }
+    i = 0;
+    while (i < summary.symbol_names.len()) {
+        out = out + "  0x" + link_hex_pad(summary.symbol_addrs[i], 16) + " "
+            + summary.symbol_names[i] + "\n";
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn link_hex_pad(value: Int, width: Int) -> String {
+    var digits = "";
+    let alphabet = "0123456789abcdef";
+    var v = value;
+    if (v < 0) {
+        v = 0 - v;
+    }
+    var count = 0;
+    while (count < width || v != 0) {
+        let digit = v % 16;
+        digits = string::byte_slice(alphabet, digit, digit + 1) + digits;
+        v = v / 16;
+        count = count + 1;
+    }
+    return digits;
+}
+
+pub fn link_hex(value: Int) -> String {
+    return link_hex_pad(value, 1);
+}
+
+pub fn link_align_up(value: Int, align: Int) -> Int {
+    if (align <= 1) {
+        return value;
+    }
+    return (value + align - 1) & (0 - align);
+}
+
+pub fn link_push_u16(out: &var [UInt8], value: Int) -> Unit {
+    out.push((value & 255) as UInt8);
+    out.push(((value >> 8) & 255) as UInt8);
+    return;
+}
+
+pub fn link_push_u32(out: &var [UInt8], value: Int) -> Unit {
+    out.push((value & 255) as UInt8);
+    out.push(((value >> 8) & 255) as UInt8);
+    out.push(((value >> 16) & 255) as UInt8);
+    out.push(((value >> 24) & 255) as UInt8);
+    return;
+}
+
+pub fn link_push_u64(out: &var [UInt8], value: Int) -> Unit {
+    link_push_u32(out, value);
+    link_push_u32(out, value / 4294967296);
+    return;
+}
+
+pub fn link_put_u16(out: &var [UInt8], at: Int, value: Int) -> Unit {
+    out.set(at, (value & 255) as UInt8);
+    out.set(at + 1, ((value >> 8) & 255) as UInt8);
+    return;
+}
+
+pub fn link_put_u32(out: &var [UInt8], at: Int, value: Int) -> Unit {
+    out.set(at, (value & 255) as UInt8);
+    out.set(at + 1, ((value >> 8) & 255) as UInt8);
+    out.set(at + 2, ((value >> 16) & 255) as UInt8);
+    out.set(at + 3, ((value >> 24) & 255) as UInt8);
+    return;
+}
+
+pub fn link_put_u64(out: &var [UInt8], at: Int, value: Int) -> Unit {
+    link_put_u32(out, at, value & 4294967295);
+    link_put_u32(out, at + 4, value / 4294967296);
+    return;
+}
+
+pub fn link_zeros(count: Int) -> [UInt8] {
+    var out: [UInt8] = [];
+    var i = 0;
+    while (i < count) {
+        out.push(0 as UInt8);
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn link_append(out: &var [UInt8], data: [UInt8]) -> Unit {
+    var i = 0;
+    while (i < data.len()) {
+        out.push(data[i]);
+        i = i + 1;
+    }
+    return;
+}
+
+/// Grow `data` to `length` bytes with zero padding if it is shorter.
+pub fn link_resize_zeros(data: &var [UInt8], length: Int) -> Unit {
+    while (data.len() < length) {
+        data.push(0 as UInt8);
+    }
+    return;
+}
+
+pub fn link_resize_fill(data: &var [UInt8], length: Int, fill: Int) -> Unit {
+    while (data.len() < length) {
+        data.push(fill as UInt8);
+    }
+    return;
+}
+
+pub fn link_write_at(data: &var [UInt8], offset: Int, bytes: [UInt8]) -> Result<Unit, Error> {
+    if (offset < 0 || offset + bytes.len() > data.len()) {
+        return err(Error::new("internal: dynamic table write out of bounds"));
+    }
+    var i = 0;
+    while (i < bytes.len()) {
+        data.set(offset + i, bytes[i]);
+        i = i + 1;
+    }
+    return ok(());
+}
+
+pub fn link_elf_hash(name: String) -> Int {
+    var hash = 0;
+    var i = 0;
+    while (i < name.len()) {
+        let byte = string::byte_at(name, i);
+        hash = ((hash << 4) + byte) & 4294967295;
+        let high = hash & 4026531840;
+        if (high != 0) {
+            hash = (hash ^ (high >> 24)) & 4294967295;
+        }
+        hash = hash & (4294967295 ^ high);
+        i = i + 1;
+    }
+    return hash;
+}
+
+// ---------------------------------------------------------------------------
+// Shared linker model
+// ---------------------------------------------------------------------------
+
+pub struct LoadedObject {
+    pub var origin: String,
+    pub var object: objr::ObjectFile,
+}
+
+pub struct ArchiveMemberObject {
+    pub var name: String,
+    pub var object: objr::ObjectFile,
+    pub var included: Bool,
+}
+
+pub struct ArchiveGroup {
+    pub var path: String,
+    pub var members: [ArchiveMemberObject],
+}
+
+pub struct SymbolLocation {
+    pub var object: Int,
+    pub var section: Int,
+    pub var value: Int,
+}
+
+pub struct LinkPlacement {
+    pub var has: Bool,
+    pub var index: Int,
+    pub var offset: Int,
+}
+
+pub fn link_placement_none() -> LinkPlacement {
+    return LinkPlacement { has: false, index: 0, offset: 0 };
+}
+
+/// Hash table over defined global symbols (insertion-order names preserved).
+pub struct DefinedTable {
+    pub var keys: [String],
+    pub var used: [Bool],
+    pub var loc_object: [Int],
+    pub var loc_section: [Int],
+    pub var loc_value: [Int],
+    pub var names: [String],
+    pub var count: Int,
+}
+
+pub fn link_defined_new() -> DefinedTable {
+    var keys: [String] = [];
+    var used: [Bool] = [];
+    var loc_object: [Int] = [];
+    var loc_section: [Int] = [];
+    var loc_value: [Int] = [];
+    var names: [String] = [];
+    var i = 0;
+    while (i < 1024) {
+        keys.push("");
+        used.push(false);
+        loc_object.push(0);
+        loc_section.push(0);
+        loc_value.push(0);
+        i = i + 1;
+    }
+    return DefinedTable {
+        keys: keys,
+        used: used,
+        loc_object: loc_object,
+        loc_section: loc_section,
+        loc_value: loc_value,
+        names: names,
+        count: 0,
+    };
+}
+
+pub fn link_str_hash(name: String) -> Int {
+    var hash = 2166136261;
+    var i = 0;
+    while (i < name.len()) {
+        hash = ((hash ^ string::byte_at(name, i)) * 16777619) & 4294967295;
+        i = i + 1;
+    }
+    return hash & 2147483647;
+}
+
+pub fn link_defined_grow(table: &var DefinedTable) -> Unit {
+    let old_cap = table.keys.len();
+    let new_cap = old_cap * 2;
+    var keys: [String] = [];
+    var used: [Bool] = [];
+    var loc_object: [Int] = [];
+    var loc_section: [Int] = [];
+    var loc_value: [Int] = [];
+    var i = 0;
+    while (i < new_cap) {
+        keys.push("");
+        used.push(false);
+        loc_object.push(0);
+        loc_section.push(0);
+        loc_value.push(0);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < old_cap) {
+        if (table.used[i]) {
+            let key = table.keys[i];
+            var slot = link_str_hash(key) & (new_cap - 1);
+            while (used[slot]) {
+                slot = (slot + 1) & (new_cap - 1);
+            }
+            used.set(slot, true);
+            keys.set(slot, key);
+            loc_object.set(slot, table.loc_object[i]);
+            loc_section.set(slot, table.loc_section[i]);
+            loc_value.set(slot, table.loc_value[i]);
+        }
+        i = i + 1;
+    }
+    table.keys = keys;
+    table.used = used;
+    table.loc_object = loc_object;
+    table.loc_section = loc_section;
+    table.loc_value = loc_value;
+    return;
+}
+
+pub fn link_defined_find(table: &var DefinedTable, name: String) -> Int {
+    let cap = table.keys.len();
+    var slot = link_str_hash(name) & (cap - 1);
+    while (table.used[slot]) {
+        if (table.keys[slot] == name) {
+            return slot;
+        }
+        slot = (slot + 1) & (cap - 1);
+    }
+    return 0 - 1;
+}
+
+pub fn link_defined_contains(table: &var DefinedTable, name: String) -> Bool {
+    return link_defined_find(table, name) >= 0;
+}
+
+/// Insert a definition. Returns the previous object index when the symbol was
+/// already defined (duplicate), otherwise -1.
+pub fn link_defined_insert(
+    table: &var DefinedTable,
+    name: String,
+    object_index: Int,
+    section: Int,
+    value: Int,
+) -> Int {
+    if ((table.count + 1) * 2 > table.keys.len()) {
+        link_defined_grow(table);
+    }
+    let cap = table.keys.len();
+    var slot = link_str_hash(name) & (cap - 1);
+    while (table.used[slot]) {
+        if (table.keys[slot] == name) {
+            return table.loc_object[slot];
+        }
+        slot = (slot + 1) & (cap - 1);
+    }
+    table.used.set(slot, true);
+    table.keys.set(slot, name);
+    table.loc_object.set(slot, object_index);
+    table.loc_section.set(slot, section);
+    table.loc_value.set(slot, value);
+    table.names.push(name);
+    table.count = table.count + 1;
+    return 0 - 1;
+}
+
+/// Sorted unique insertion into a string set (insertion order sorted).
+pub fn link_set_add(set: &var [String], value: String) -> Unit {
+    var index = 0;
+    while (index < set.len()) {
+        if (set[index] == value) {
+            return;
+        }
+        if (set[index] > value) {
+            break;
+        }
+        index = index + 1;
+    }
+    set.push("");
+    var j = set.len() - 1;
+    while (j > index) {
+        set.set(j, set[j - 1]);
+        j = j - 1;
+    }
+    set.set(index, value);
+    return;
+}
+
+pub fn link_sorted_unique(values: [String]) -> [String] {
+    var out: [String] = [];
+    var i = 0;
+    while (i < values.len()) {
+        link_set_add(&var out, values[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Sorted unique list of paths (like Rust `inputs.sort(); inputs.dedup()`).
+pub fn link_sorted_unique_paths(values: [String]) -> [String] {
+    return link_sorted_unique(values);
+}
+
+pub fn link_read_file_bytes(path: String) -> Result<[UInt8], Error> {
+    var raw = "";
+    match (fs::read_text(path)) {
+        case ok(text) => { raw = text; }
+        case err(error) => {
+            return err(Error::new("cannot read " + path + ": " + error.message));
+        }
+    }
+    return ok(objr::obj_bytes_of_text(raw));
+}
+
+fn link_parse_archive_member_elf(
+    path: String,
+    member: objr::ArchiveMember,
+) -> Result<ArchiveMemberObject, Error> {
+    match (objr::obj_parse(member.data)) {
+        case ok(object) => {
+            if (object.format != 0) {
+                return err(Error::new(path + " (" + member.name
+                    + "): only ELF64 relocatable objects are supported by `tessrc-link` (M22A)"));
+            }
+            return ok(ArchiveMemberObject {
+                name: member.name,
+                object: object,
+                included: false,
+            });
+        }
+        case err(error) => {
+            return err(Error::new(path + " (" + member.name + "): " + error.message));
+        }
+    }
+    return ok(ArchiveMemberObject {
+        name: "",
+        object: objr::obj_empty_object(0),
+        included: false,
+    });
+}
+
+fn link_require_elf(object: objr::ObjectFile, path: String) -> Result<Unit, Error> {
+    if (object.format != 0) {
+        return err(Error::new(path
+            + ": only ELF64 relocatable objects are supported by `tessrc-link` (M22A)"));
+    }
+    return ok(());
+}
+
+/// Load object/archive inputs (ELF flavour). Shared by the ELF linker.
+pub fn link_load_inputs_elf(
+    paths: [String],
+    loaded: &var [LoadedObject],
+    archives: &var [ArchiveGroup],
+) -> Result<Unit, Error> {
+    var i = 0;
+    while (i < paths.len()) {
+        let path = paths[i];
+        let bytes = link_read_file_bytes(path)?;
+        if (bytes.len() >= 8 && bytes[0] as Int == 33 && bytes[1] as Int == 60
+            && bytes[2] as Int == 97 && bytes[3] as Int == 114) {
+            let raw_members = objr::obj_read_archive(bytes)?;
+            var members: [ArchiveMemberObject] = [];
+            var m = 0;
+            while (m < raw_members.len()) {
+                let member = link_parse_archive_member_elf(path, raw_members[m])?;
+                members.push(member);
+                m = m + 1;
+            }
+            // Sort members by name.
+            var a = 1;
+            while (a < members.len()) {
+                let key = members[a];
+                var b = a - 1;
+                while (b >= 0 && members[b].name > key.name) {
+                    members.set(b + 1, members[b]);
+                    b = b - 1;
+                }
+                members.set(b + 1, key);
+                a = a + 1;
+            }
+            archives.push(ArchiveGroup { path: path, members: members });
+        } else {
+            match (objr::obj_parse(bytes)) {
+                case ok(object) => {
+                    link_require_elf(object, path)?;
+                    loaded.push(LoadedObject { origin: path, object: object });
+                }
+                case err(error) => {
+                    return err(Error::new(path + ": " + error.message));
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return ok(());
+}
+
+pub fn link_define_object_symbols(
+    origin: String,
+    object_index: Int,
+    object: objr::ObjectFile,
+    defined: &var DefinedTable,
+) -> Result<Unit, Error> {
+    var i = 0;
+    while (i < object.symbols.len()) {
+        let symbol = object.symbols[i];
+        if (symbol.global && symbol.name != "" && symbol.has_section) {
+            let previous = link_defined_insert(defined, symbol.name, object_index,
+                symbol.section, symbol.value);
+            if (previous >= 0) {
+                return err(Error::new("duplicate symbol `" + symbol.name
+                    + "` (defined in object " + previous.to_string() + " and "
+                    + origin + ")"));
+            }
+        }
+        i = i + 1;
+    }
+    return ok(());
+}
+
+/// Undefined symbol names referenced by loaded objects (plus the entry, if
+/// any), sorted and unique.
+pub fn link_collect_needed(
+    has_entry: Bool,
+    entry: String,
+    loaded: &var [LoadedObject],
+) -> [String] {
+    var needed: [String] = [];
+    if (has_entry) {
+        link_set_add(&var needed, entry);
+    }
+    var i = 0;
+    while (i < loaded.len()) {
+        let object = loaded[i].object;
+        var s = 0;
+        while (s < object.symbols.len()) {
+            let symbol = object.symbols[s];
+            if (!symbol.has_section && symbol.name != "") {
+                link_set_add(&var needed, symbol.name);
+            }
+            s = s + 1;
+        }
+        i = i + 1;
+    }
+    return needed;
+}
+
+/// Find an archive member defining `name`. Returns `some(group * 100000 + member)`
+/// index; both counts stay far below 100000 for this toolchain. Instead a
+/// two-field result struct is used.
+pub struct LinkArchiveHit {
+    pub var found: Bool,
+    pub var group: Int,
+    pub var member: Int,
+}
+
+fn link_archive_none() -> LinkArchiveHit {
+    return LinkArchiveHit { found: false, group: 0, member: 0 };
+}
+
+pub fn link_find_archive_definition(
+    archives: &var [ArchiveGroup],
+    name: String,
+) -> LinkArchiveHit {
+    var g = 0;
+    while (g < archives.len()) {
+        let group = archives[g];
+        var m = 0;
+        while (m < group.members.len()) {
+            let member = group.members[m];
+            if (!member.included) {
+                var s = 0;
+                while (s < member.object.symbols.len()) {
+                    let symbol = member.object.symbols[s];
+                    if (symbol.global && symbol.has_section && symbol.name == name) {
+                        return LinkArchiveHit { found: true, group: g, member: m };
+                    }
+                    s = s + 1;
+                }
+            }
+            m = m + 1;
+        }
+        g = g + 1;
+    }
+    return link_archive_none();
+}
+
+pub fn link_mark_archive_included(
+    archives: &var [ArchiveGroup],
+    group: Int,
+    member: Int,
+) -> Unit {
+    var members = archives[group].members;
+    var m = members[member];
+    m.included = true;
+    members.set(member, m);
+    var g = archives[group];
+    g.members = members;
+    archives.set(group, g);
+    return;
+}
+
+/// Pull archive members on demand until no referenced symbol is left
+/// unresolved by the archives.
+pub fn link_pull_archives_elf(
+    options: LinkOptions,
+    has_entry: Bool,
+    entry: String,
+    requested_exports: [String],
+    loaded: &var [LoadedObject],
+    archives: &var [ArchiveGroup],
+    defined: &var DefinedTable,
+) -> Result<Unit, Error> {
+    while (true) {
+        var needed = link_collect_needed(has_entry, entry, loaded);
+        if (options.shared) {
+            var e = 0;
+            while (e < requested_exports.len()) {
+                link_set_add(&var needed, requested_exports[e]);
+                e = e + 1;
+            }
+        }
+        var pulled = false;
+        var n = 0;
+        while (n < needed.len()) {
+            let name = needed[n];
+            if (!link_defined_contains(defined, name)) {
+                let hit = link_find_archive_definition(archives, name);
+                if (hit.found) {
+                    let member_path = archives[hit.group].path;
+                    let member_name = archives[hit.group].members[hit.member].name;
+                    let object = archives[hit.group].members[hit.member].object;
+                    link_mark_archive_included(archives, hit.group, hit.member);
+                    let origin = member_path + " (" + member_name + ")";
+                    let index = loaded.len();
+                    link_define_object_symbols(origin, index, object, defined)?;
+                    loaded.push(LoadedObject { origin: origin, object: object });
+                    pulled = true;
+                    n = needed.len();
+                }
+            }
+            n = n + 1;
+        }
+        if (!pulled) {
+            return ok(());
+        }
+    }
+    return ok(());
+}
+
+pub struct LinkDeclaredImport {
+    pub var found: Bool,
+    pub var allow: LinkImportAllow,
+}
+
+pub fn link_declared_import_empty() -> LinkDeclaredImport {
+    return LinkDeclaredImport {
+        found: false,
+        allow: LinkImportAllow { symbol: "", has_library: false, library: "" },
+    };
+}
+
+pub fn link_declared_elf_library(
+    options: LinkOptions,
+    symbol: String,
+) -> Result<LinkDeclaredImport, Error> {
+    var found_index = 0 - 1;
+    var i = 0;
+    while (i < options.allow_imports.len()) {
+        let binding = options.allow_imports[i];
+        if (binding.symbol == symbol) {
+            if (found_index >= 0) {
+                let previous = options.allow_imports[found_index];
+                if (previous.has_library != binding.has_library
+                    || (previous.has_library && previous.library != binding.library)) {
+                    var left = "libc.so.6";
+                    if (previous.has_library) {
+                        left = previous.library;
+                    }
+                    var right = "libc.so.6";
+                    if (binding.has_library) {
+                        right = binding.library;
+                    }
+                    return err(Error::new("symbol `" + symbol
+                        + "` is declared against multiple libraries (`" + left
+                        + "` and `" + right + "`)"));
+                }
+            } else {
+                found_index = i;
+            }
+        }
+        i = i + 1;
+    }
+    if (found_index < 0) {
+        return ok(link_declared_import_empty());
+    }
+    return ok(LinkDeclaredImport { found: true, allow: options.allow_imports[found_index] });
+}
+
+pub fn link_is_libc_import(name: String) -> Bool {
+    if (name == "dlclose" || name == "dlerror" || name == "dlopen"
+        || name == "dlsym" || name == "longjmp" || name == "setjmp") {
+        return true;
+    }
+    return false;
+}
+
+pub fn link_write_patched(
+    data: &var [UInt8],
+    offset: Int,
+    kind: Int,
+    value: Int,
+    symbol: String,
+) -> Result<Unit, Error> {
+    var width = 4;
+    if (kind == 2) {
+        width = 8;
+    }
+    if (offset < 0 || offset + width > data.len()) {
+        return err(Error::new("relocation for `" + symbol + "` out of bounds at "
+            + offset.to_string()));
+    }
+    if (width == 8) {
+        link_put_u64(data, offset, value);
+    } else {
+        link_put_u32(data, offset, value & 4294967295);
+    }
+    return ok(());
+}
+
+pub fn link_validate_elf_target(triple: String) -> Result<Unit, Error> {
+    if (triple == "" || triple == LINK_LINUX_TRIPLE) {
+        return ok(());
+    }
+    return err(Error::new("E4020: the ELF linker supports `" + LINK_LINUX_TRIPLE
+        + "` only (requested `" + triple + "`)"));
+}
+
+pub fn link_output_index_for_kind(kind: Int) -> Int {
+    if (kind == 0) {
+        return 0;
+    }
+    if (kind == 1 || kind == 4 || kind == 5) {
+        return 1;
+    }
+    if (kind == 2 || kind == 3) {
+        return 2;
+    }
+    return 0 - 1;
+}

@@ -6,7 +6,7 @@
 //! ```text
 //! typed AST -> MIR (host + plugin source in static mode)
 //!           -> bridge MIR (per export) -> self-hosted assembler
-//!           -> tess-link + libtessrt.a
+//!           -> tessrc-link + libtessrt.a
 //! ```
 //!
 //! * Static plugins call the bundled plugin function directly behind a

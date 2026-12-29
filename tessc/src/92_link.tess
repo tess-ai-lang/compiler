@@ -1,0 +1,172 @@
+/// `tessc-link` — self-hosted ELF64/PE32+ linker, the Tess language
+/// implementation mirroring `tessrc/src/bin/tessrc-link.rs`.
+
+import "162_link_elf.tess" as lk;
+import "163_link_elf.tess" as elf;
+import "164_link_pe.tess" as pe;
+import "120_target.tess" as target;
+import std::cli;
+import std::string;
+
+fn link_help() -> Unit {
+    print("tessc-link — Tess self-hosted ELF64/PE32+ linker (v0.5 M22A/M22B/M22F/M22J/M22K/M22L)\n");
+    print("\n");
+    print("Usage:\n");
+    print("  tessc-link [-o <output>] [--entry <symbol>] [--target <triple>]\n");
+    print("             [--shared] [--export <symbol>]... [--print-map] <object-or-archive>...\n");
+    print("\n");
+    print("Options:\n");
+    print("  -h, --help              Print this help\n");
+    print("  -o, --output <path>     Output executable (default `a.out`)\n");
+    print("  --entry <symbol>        Entry symbol (default `_start`)\n");
+    print("  --target <triple>       Target triple (x86_64-unknown-linux-gnu ELF,\n");
+    print("                          x86_64-pc-windows-msvc PE32+ COFF)\n");
+    print("  --shared                Emit an ET_DYN Linux shared object (M22F)\n");
+    print("  --export <symbol>       Also export this symbol from an archive member (M22G/M23D)\n");
+    print("                          or a PE32+ Windows DLL (M22K)\n");
+    print("  --allow-import <symbol> Allow an undefined system-library import (v0.6.1);\n");
+    print("                          repeatable (libc.so.6 / kernel32.dll)\n");
+    print("  --allow-import-from <library>:<symbol>\n");
+    print("                          Allow an import from a named third-party library\n");
+    print("                          (v0.6.2); repeatable\n");
+    print("  --print-map             Print the resolved symbol map\n");
+    print("\n");
+    return;
+}
+
+fn link_parse_import_from(spec: String) -> Result<lk::LinkImportAllow, Error> {
+    let colon = string::byte_find(spec, ":");
+    if (colon <= 0 || colon + 1 >= spec.len()) {
+        return err(Error::new("`--allow-import-from` expects `<library>:<symbol>`, found `"
+            + spec + "`"));
+    }
+    let library = string::byte_slice(spec, 0, colon);
+    let symbol = string::byte_slice(spec, colon + 1, spec.len());
+    if (library == "" || symbol == "") {
+        return err(Error::new("`--allow-import-from` expects `<library>:<symbol>`, found `"
+            + spec + "`"));
+    }
+    return ok(lk::LinkImportAllow {
+        symbol: symbol,
+        has_library: true,
+        library: library,
+    });
+}
+
+fn link_system_import(symbol: String) -> lk::LinkImportAllow {
+    return lk::LinkImportAllow { symbol: symbol, has_library: false, library: "" };
+}
+
+fn link_main_run(args: [String]) -> Result<Unit, Error> {
+    var options = lk::link_options_new();
+    var index = 0;
+    while (index < args.len()) {
+        let arg = args[index];
+        if (arg == "-h" || arg == "--help") {
+            link_help();
+            return ok(());
+        } else if (arg == "-o" || arg == "--output") {
+            index = index + 1;
+            if (index >= args.len()) {
+                return err(Error::new("missing value for `-o/--output`"));
+            }
+            options.output = args[index];
+        } else if (arg.starts_with("--output=")) {
+            options.output = string::byte_slice(arg, 9, arg.len());
+        } else if (arg == "--entry") {
+            index = index + 1;
+            if (index >= args.len()) {
+                return err(Error::new("missing value for `--entry`"));
+            }
+            options.has_entry = true;
+            options.entry = args[index];
+        } else if (arg.starts_with("--entry=")) {
+            options.has_entry = true;
+            options.entry = string::byte_slice(arg, 8, arg.len());
+        } else if (arg == "--target") {
+            index = index + 1;
+            if (index >= args.len()) {
+                return err(Error::new("missing value for `--target`"));
+            }
+            options.target = args[index];
+        } else if (arg.starts_with("--target=")) {
+            options.target = string::byte_slice(arg, 9, arg.len());
+        } else if (arg == "--print-map") {
+            options.print_map = true;
+        } else if (arg == "--shared") {
+            options.shared = true;
+        } else if (arg == "--allow-import") {
+            index = index + 1;
+            if (index >= args.len()) {
+                return err(Error::new("missing value for `--allow-import`"));
+            }
+            options.allow_imports.push(link_system_import(args[index]));
+        } else if (arg.starts_with("--allow-import=")) {
+            options.allow_imports.push(link_system_import(
+                string::byte_slice(arg, 15, arg.len())));
+        } else if (arg == "--allow-import-from") {
+            index = index + 1;
+            if (index >= args.len()) {
+                return err(Error::new("missing value for `--allow-import-from`"));
+            }
+            options.allow_imports.push(link_parse_import_from(args[index])?);
+        } else if (arg.starts_with("--allow-import-from=")) {
+            options.allow_imports.push(link_parse_import_from(
+                string::byte_slice(arg, 20, arg.len()))?);
+        } else if (arg == "--export") {
+            index = index + 1;
+            if (index >= args.len()) {
+                return err(Error::new("missing value for `--export`"));
+            }
+            options.exports.push(args[index]);
+        } else if (arg.starts_with("--export=")) {
+            options.exports.push(string::byte_slice(arg, 9, arg.len()));
+        } else if (arg.starts_with("-")) {
+            return err(Error::new("unknown option `" + arg + "`"));
+        } else {
+            options.inputs.push(arg);
+        }
+        index = index + 1;
+    }
+    if (options.inputs.len() == 0) {
+        return err(Error::new(
+            "no input files (usage: tessc-link [options] <object-or-archive>...)"));
+    }
+    if (options.output == "") {
+        options.output = "a.out";
+    }
+    var summary = lk::link_summary_empty();
+    if (options.target == "" || options.target == "x86_64-unknown-linux-gnu") {
+        summary = elf::link_elf(options)?;
+    } else if (options.target == "x86_64-pc-windows-msvc") {
+        summary = pe::link_pe(options)?;
+    } else {
+        return err(Error::new(target::target_error(options.target)));
+    }
+    if (options.print_map) {
+        print(lk::link_map_text(summary));
+    }
+    print("linked " + options.output + "\n");
+    return ok(());
+}
+
+pub fn main() -> Unit {
+    let all = cli::args();
+    var args: [String] = [];
+    var i = 1;
+    while (i < all.len()) {
+        args.push(all[i]);
+        i = i + 1;
+    }
+    match (link_main_run(args)) {
+        case ok(_) => {
+            cli::exit(0);
+            return;
+        }
+        case err(error) => {
+            eprintln("tessc-link: error: " + error.message);
+            cli::exit(2);
+            return;
+        }
+    }
+}

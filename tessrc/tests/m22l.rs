@@ -610,12 +610,12 @@ fn rejects_empty_scripts() {
 fn tess_res_cli_compiles_repository_script() {
     let dir = temp_dir("cli");
     let output = dir.join("tess.obj");
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_tess-res"))
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_tessrc-res"))
         .arg(&resource_script())
         .arg("-o")
         .arg(&output)
         .output()
-        .expect("run tess-res");
+        .expect("run tessrc-res");
     assert!(
         result.status.success(),
         "stdout={} stderr={}",
@@ -657,12 +657,12 @@ fn tessrc_res_subcommand_matches_tess_res() {
 
 #[test]
 fn tess_res_without_input_fails() {
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_tess-res"))
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_tessrc-res"))
         .output()
-        .expect("run tess-res");
+        .expect("run tessrc-res");
     assert_eq!(result.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&result.stderr).contains("tess-res: error:"),
+        String::from_utf8_lossy(&result.stderr).contains("tessrc-res: error:"),
         "stderr={}",
         String::from_utf8_lossy(&result.stderr)
     );

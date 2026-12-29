@@ -1,6 +1,6 @@
 //! M22I integration tests: static `abi verify --library` without a C compiler.
 //!
-//! Builds the `math` cdylib fixture through the MIR backend and `tess-link
+//! Builds the `math` cdylib fixture through the MIR backend and `tessrc-link
 //! --shared`, then cross-checks it against the generated `.tessabi.json` by
 //! reading the ELF image (no `dlopen`, no clang/cc).
 

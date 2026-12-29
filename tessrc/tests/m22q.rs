@@ -1,7 +1,7 @@
 //! M22Q integration tests: self-hosted Windows x64 cdylib code generation.
 //!
 //! Builds the `math` / `point` cdylib fixtures through the MIR backend and
-//! `tess-link --shared` into PE32+ DLLs, checks the export table statically,
+//! `tessrc-link --shared` into PE32+ DLLs, checks the export table statically,
 //! runs `tessrc abi verify --library`, and loads the DLL through kernel32
 //! `LoadLibraryW`/`GetProcAddress` to call every export. The runtime call path
 //! covers the Win64 view-by-reference rule (`TessStrView`/`TessSliceView`),

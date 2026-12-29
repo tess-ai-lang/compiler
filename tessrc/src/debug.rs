@@ -5,7 +5,7 @@
 //! section-relative offsets. This module turns that side information plus the
 //! assembled object's function symbols into standard `.debug_*` sections and a
 //! minimal `.eh_frame` (one FDE per function with the standard `rbp` frame
-//! pointer rule). Address operands are emitted as relocations so `tess-link`
+//! pointer rule). Address operands are emitted as relocations so `tessrc-link`
 //! can patch them with the final executable addresses.
 //!
 //! Scope: ELF64 Linux x86-64 and COFF x64 (Windows) objects. Linux also gets a

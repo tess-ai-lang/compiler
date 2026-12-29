@@ -2,7 +2,7 @@
 //!
 //! These tests are Windows-only: they build the `tessrt.lib` COFF archive with
 //! `tessrc build-runtime --target x86_64-pc-windows-msvc`, compile minimal Tess
-//! programs with the self-hosted assembler and `tess-link` PE path, and run the
+//! programs with the self-hosted assembler and `tessrc-link` PE path, and run the
 //! resulting PE32+ images. `PATH` is poisoned and `TESS_AS`/`TESS_CC` point at
 //! missing files so any fallback to GNU `as` or a C compiler fails loudly.
 
@@ -79,7 +79,7 @@ fn read_u32(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().expect("u32"))
 }
 
-/// Read the PE32+ machine/magic/entry fields produced by `tess-link`.
+/// Read the PE32+ machine/magic/entry fields produced by `tessrc-link`.
 fn pe_header(path: &Path) -> (u16, u16, u32) {
     let bytes = fs::read(path).expect("read PE");
     assert_eq!(&bytes[0..2], b"MZ", "missing DOS header");

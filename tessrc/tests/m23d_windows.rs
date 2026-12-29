@@ -5,7 +5,7 @@
 //! failed closed with `E4020`. This slice adds the Win64 path:
 //!
 //! * the bootstrap plugin library build writes a COFF object and links a
-//!   PE32+ `.dll` through `tess-link --shared`;
+//!   PE32+ `.dll` through `tessrc-link --shared`;
 //! * dynamic bridges pass 16-byte `TessStrView`/`TessSliceView` aggregates by
 //!   reference through `tess_alloc`/`tess_free` and use the Win64 bridge
 //!   helpers;
@@ -186,7 +186,7 @@ fn bootstrap_build(
         .env("PATH", "")
         .env("TESS_AS", project.join("missing-as"))
         .env("TESS_CC", project.join("missing-cc"))
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive());
     memguard::output_limited(&mut command, memory_cap_mb())
         .expect("run bootstrap plugin build")
@@ -462,7 +462,7 @@ fn bootstrap_plugin_bridge_matches_reference_and_runs() {
 // ---------------------------------------------------------------------------
 
 /// Build one compiler stage with another stage through the self-developed
-/// object writer plus `tess-link` (empty `PATH`, absolute tool paths).
+/// object writer plus `tessrc-link` (empty `PATH`, absolute tool paths).
 fn build_with(compiler: &Path, source: &Path, output: &Path) -> Output {
     let mut command = Command::new(compiler);
     command
@@ -471,7 +471,7 @@ fn build_with(compiler: &Path, source: &Path, output: &Path) -> Output {
         .arg(output)
         .arg(source)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive());
     memguard::output_limited(&mut command, memory_cap_mb()).expect("run bootstrap build")
 }
@@ -499,7 +499,7 @@ fn bootstrap_emit(compiler: &Path, extra: &[&str], output: &Path) -> Output {
         .arg(output)
         .arg(entry_point())
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive());
     memguard::output_limited(&mut command, memory_cap_mb())
         .expect("run bootstrap emit")
@@ -12327,7 +12327,7 @@ fn bootstrap_extern_system_library_matches_reference_and_runs() {
         .arg("check")
         .arg(&outside)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap check");
@@ -12348,7 +12348,7 @@ fn bootstrap_extern_system_library_matches_reference_and_runs() {
         .arg("check")
         .arg(&bad_type)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap check");
@@ -12440,7 +12440,7 @@ fn bootstrap_third_party_extern_library_matches_reference_and_runs() {
         .arg("check")
         .arg(&bad_library)
         .env("PATH", "")
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap check");

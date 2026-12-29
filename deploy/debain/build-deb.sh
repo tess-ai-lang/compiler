@@ -4,7 +4,8 @@
 # The package bundles both compilers built separately:
 #   - tessrc: the Rust reference compiler (cargo build --release)
 #   - tessc:  the self-hosted compiler (built by tessrc via tessc/build.sh)
-# along with the files they need at run time: tess-link, the runtime source
+# along with the files they need at run time: tessrc-link, the Tess language
+# tool implementations (tessc-link, tessc-res, tessc-objdump), the runtime source
 # tree, and the prebuilt runtime archive.
 #
 # Output: deploy/debain/output/tess-<version>.deb
@@ -35,10 +36,10 @@ maintainer="${DEB_MAINTAINER:-Tess Maintainers <tess@localhost>}"
 
 echo "==> building tessrc (release)"
 cargo build --manifest-path "$root/tessrc/Cargo.toml" --release --locked \
-    --bin tessrc --bin tess-link
+    --bin tessrc --bin tessrc-link
 
 tessrc_bin="$root/tessrc/target/release/tessrc"
-tess_link_bin="$root/tessrc/target/release/tess-link"
+tess_link_bin="$root/tessrc/target/release/tessrc-link"
 for bin in "$tessrc_bin" "$tess_link_bin"; do
     if [[ ! -x "$bin" ]]; then
         echo "build did not produce $bin" >&2
@@ -56,6 +57,12 @@ if [[ ! -x "$tessc_bin" ]]; then
     echo "build did not produce $tessc_bin" >&2
     exit 2
 fi
+for tool in tessc-link tessc-res tessc-objdump; do
+    if [[ ! -x "$root/tessc/build/$tool" ]]; then
+        echo "build did not produce $root/tessc/build/$tool" >&2
+        exit 2
+    fi
+done
 
 runtime_archive="$root/runtime/prebuilt/x86_64-unknown-linux-gnu/libtessrt.a"
 if [[ ! -f "$runtime_archive" ]]; then
@@ -84,7 +91,10 @@ mkdir -p "$staging/DEBIAN" \
 echo "==> staging package files"
 install -m 0755 "$tessrc_bin" "$staging/usr/lib/tess/bin/tessrc"
 install -m 0755 "$tessc_bin" "$staging/usr/lib/tess/bin/tessc"
-install -m 0755 "$tess_link_bin" "$staging/usr/lib/tess/bin/tess-link"
+install -m 0755 "$tess_link_bin" "$staging/usr/lib/tess/bin/tessrc-link"
+install -m 0755 "$root/tessc/build/tessc-link" "$staging/usr/lib/tess/bin/tessc-link"
+install -m 0755 "$root/tessc/build/tessc-res" "$staging/usr/lib/tess/bin/tessc-res"
+install -m 0755 "$root/tessc/build/tessc-objdump" "$staging/usr/lib/tess/bin/tessc-objdump"
 
 cp -a "$root/runtime/core" "$staging/usr/lib/tess/runtime/"
 cp -a "$root/runtime/platform" "$staging/usr/lib/tess/runtime/"
@@ -105,7 +115,7 @@ EOF
 cat > "$staging/usr/bin/tessc" <<'EOF'
 #!/bin/sh
 export TESS_RUNTIME_DIR="${TESS_RUNTIME_DIR:-/usr/lib/tess/runtime}"
-export TESS_LINK="${TESS_LINK:-/usr/lib/tess/bin/tess-link}"
+export TESS_LINK="${TESS_LINK:-/usr/lib/tess/bin/tessc-link}"
 exec /usr/lib/tess/bin/tessc "$@"
 EOF
 chmod 0755 "$staging/usr/bin/tessrc" "$staging/usr/bin/tessc"
@@ -122,7 +132,7 @@ Depends: libc6
 Installed-Size: $installed_size
 Description: Tess AI programming language compiler toolchain
  Tess compiler toolchain bundling the Rust reference compiler (tessrc),
- the self-hosted compiler (tessc), the self-hosted linker (tess-link),
+ the self-hosted compiler (tessc), the self-hosted linker (tessrc-link),
  and the Tess runtime sources with the prebuilt Linux x86-64 runtime archive.
 EOF
 

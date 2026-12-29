@@ -1,7 +1,7 @@
 //! M22J integration tests: self-hosted Windows x64 PE/COFF linking.
 //!
 //! The tests build COFF objects with the self-hosted assembler, link them with
-//! `tess-link`'s PE path and inspect the resulting PE32+ image with a small
+//! `tessrc-link`'s PE path and inspect the resulting PE32+ image with a small
 //! in-test reader. A Windows x86-64 host also runs a minimal `ExitProcess`
 //! program to verify the image is loadable.
 

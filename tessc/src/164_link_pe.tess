@@ -1,0 +1,1667 @@
+/// Self-hosted PE32+ linker, the Tess language implementation mirroring
+/// `tessrc/src/link/pe.rs`.
+
+import "162_link_elf.tess" as lk;
+import "160_objread.tess" as objr;
+import std::fs;
+import std::string;
+
+const PE_IMAGE_BASE: Int = 5368709120;
+const PE_SECTION_ALIGN: Int = 4096;
+const PE_FILE_ALIGN: Int = 512;
+const PE_OPTIONAL_HEADER_SIZE: Int = 240;
+const PE_STACK_RESERVE: Int = 8388608;
+const PE_STACK_COMMIT: Int = 4096;
+const PE_IMPORT_DLL: String = "kernel32.dll";
+
+const PE_SCN_CNT_CODE: Int = 32;
+const PE_SCN_CNT_INITIALIZED_DATA: Int = 64;
+const PE_SCN_CNT_UNINITIALIZED_DATA: Int = 128;
+const PE_SCN_MEM_DISCARDABLE: Int = 33554432;
+const PE_SCN_MEM_EXECUTE: Int = 536870912;
+const PE_SCN_MEM_READ: Int = 1073741824;
+const PE_SCN_MEM_WRITE: Int = 2147483648;
+const PE_SCN_ALIGN_2: Int = 2097152;
+const PE_SCN_ALIGN_4: Int = 3145728;
+const PE_SCN_ALIGN_8: Int = 4194304;
+const PE_SCN_ALIGN_16: Int = 5242880;
+
+const PE_IMAGE_FILE_RELOCS_STRIPPED: Int = 1;
+const PE_IMAGE_FILE_EXECUTABLE_IMAGE: Int = 2;
+const PE_IMAGE_FILE_LARGE_ADDRESS_AWARE: Int = 32;
+const PE_IMAGE_FILE_DLL: Int = 8192;
+const PE_DLLCHAR_HIGH_ENTROPY_VA: Int = 32;
+const PE_DLLCHAR_DYNAMIC_BASE: Int = 64;
+const PE_DLLCHAR_NX_COMPAT: Int = 256;
+const PE_DLLCHAR_TERMINAL_SERVER_AWARE: Int = 32768;
+const PE_IMAGE_REL_BASED_HIGHLOW: Int = 3;
+const PE_IMAGE_REL_BASED_DIR64: Int = 10;
+
+pub struct PeOutSection {
+    pub var name: String,
+    pub var data: [UInt8],
+    pub var align: Int,
+    pub var characteristics: Int,
+    pub var is_bss: Bool,
+    pub var rva: Int,
+    pub var raw_offset: Int,
+    pub var raw_size: Int,
+    pub var virtual_size: Int,
+}
+
+fn pe_out_new(name: String, characteristics: Int) -> PeOutSection {
+    return PeOutSection {
+        name: name,
+        data: lk::link_zeros(0),
+        align: 1,
+        characteristics: characteristics,
+        is_bss: false,
+        rva: 0,
+        raw_offset: 0,
+        raw_size: 0,
+        virtual_size: 0,
+    };
+}
+
+fn pe_resize_output(outputs: &var [PeOutSection], index: Int, length: Int, fill: Int) -> Unit {
+    var out = outputs[index];
+    lk::link_resize_fill(&var out.data, length, fill);
+    outputs.set(index, out);
+    return;
+}
+
+fn pe_append_output(outputs: &var [PeOutSection], index: Int, data: [UInt8]) -> Unit {
+    var out = outputs[index];
+    lk::link_append(&var out.data, data);
+    outputs.set(index, out);
+    return;
+}
+
+fn pe_output_zero_align(outputs: &var [PeOutSection], index: Int, align: Int) -> Unit {
+    var out = outputs[index];
+    if (out.align < align) {
+        out.align = align;
+    }
+    outputs.set(index, out);
+    return;
+}
+
+struct PeIdataDllLayout {
+    pub var name: String,
+    pub var name_offset: Int,
+    pub var ilt_offset: Int,
+    pub var iat_offset: Int,
+    pub var symbols: [String],
+    pub var hint_offsets: [Int],
+}
+
+struct PeIdataLayout {
+    pub var size: Int,
+    pub var dlls: [PeIdataDllLayout],
+    pub var iat_offset: Int,
+    pub var iat_size: Int,
+    pub var iat_slot_offsets: [Int],
+}
+
+fn pe_idata_layout_new() -> PeIdataLayout {
+    var dlls: [PeIdataDllLayout] = [];
+    var offsets: [Int] = [];
+    return PeIdataLayout {
+        size: 0,
+        dlls: dlls,
+        iat_offset: 0,
+        iat_size: 0,
+        iat_slot_offsets: offsets,
+    };
+}
+
+fn pe_idata_build(dll_names: [String], dll_symbols: [[String]]) -> PeIdataLayout {
+    let descriptor_size = 20 * (dll_names.len() + 1);
+    var cursor = lk::link_align_up(descriptor_size, 8);
+    var ilt_offsets: [Int] = [];
+    var i = 0;
+    while (i < dll_names.len()) {
+        ilt_offsets.push(cursor);
+        cursor = cursor + 8 * (dll_symbols[i].len() + 1);
+        i = i + 1;
+    }
+    let iat_offset = cursor;
+    var iat_offsets: [Int] = [];
+    i = 0;
+    while (i < dll_names.len()) {
+        iat_offsets.push(cursor);
+        cursor = cursor + 8 * (dll_symbols[i].len() + 1);
+        i = i + 1;
+    }
+    let iat_size = cursor - iat_offset;
+    var hint_offsets_per_dll: [[Int]] = [];
+    i = 0;
+    while (i < dll_names.len()) {
+        var hint_offsets: [Int] = [];
+        var s = 0;
+        while (s < dll_symbols[i].len()) {
+            cursor = lk::link_align_up(cursor, 2);
+            hint_offsets.push(cursor);
+            cursor = cursor + 2 + dll_symbols[i][s].len() + 1;
+            s = s + 1;
+        }
+        hint_offsets_per_dll.push(hint_offsets);
+        i = i + 1;
+    }
+    var dlls: [PeIdataDllLayout] = [];
+    var iat_slot_offsets: [Int] = [];
+    i = 0;
+    while (i < dll_names.len()) {
+        cursor = lk::link_align_up(cursor, 2);
+        let name_offset = cursor;
+        cursor = cursor + dll_names[i].len() + 1;
+        var slot = 0;
+        while (slot < dll_symbols[i].len()) {
+            iat_slot_offsets.push(iat_offsets[i] - iat_offset + 8 * slot);
+            slot = slot + 1;
+        }
+        dlls.push(PeIdataDllLayout {
+            name: dll_names[i],
+            name_offset: name_offset,
+            ilt_offset: ilt_offsets[i],
+            iat_offset: iat_offsets[i],
+            symbols: dll_symbols[i],
+            hint_offsets: hint_offsets_per_dll[i],
+        });
+        i = i + 1;
+    }
+    return PeIdataLayout {
+        size: lk::link_align_up(cursor, 8),
+        dlls: dlls,
+        iat_offset: iat_offset,
+        iat_size: iat_size,
+        iat_slot_offsets: iat_slot_offsets,
+    };
+}
+
+struct PeExportLayout {
+    pub var size: Int,
+    pub var eat_offset: Int,
+    pub var names_offset: Int,
+    pub var ordinals_offset: Int,
+    pub var name_offsets: [Int],
+    pub var dll_name_offset: Int,
+}
+
+fn pe_export_layout_new() -> PeExportLayout {
+    var offsets: [Int] = [];
+    return PeExportLayout {
+        size: 0,
+        eat_offset: 40,
+        names_offset: 40,
+        ordinals_offset: 40,
+        name_offsets: offsets,
+        dll_name_offset: 0,
+    };
+}
+
+fn pe_export_build(exports: [String], dll_name: String) -> PeExportLayout {
+    let count = exports.len();
+    let eat_offset = lk::link_align_up(40, 4);
+    let names_offset = eat_offset + 4 * count;
+    let ordinals_offset = names_offset + 4 * count;
+    var cursor = ordinals_offset + 2 * count;
+    var name_offsets: [Int] = [];
+    var i = 0;
+    while (i < exports.len()) {
+        cursor = lk::link_align_up(cursor, 2);
+        name_offsets.push(cursor);
+        cursor = cursor + exports[i].len() + 1;
+        i = i + 1;
+    }
+    cursor = lk::link_align_up(cursor, 2);
+    let dll_name_offset = cursor;
+    cursor = cursor + dll_name.len() + 1;
+    return PeExportLayout {
+        size: lk::link_align_up(cursor, 4),
+        eat_offset: eat_offset,
+        names_offset: names_offset,
+        ordinals_offset: ordinals_offset,
+        name_offsets: name_offsets,
+        dll_name_offset: dll_name_offset,
+    };
+}
+
+struct PeResolved {
+    pub var found: Bool,
+    pub var defined: Bool,
+    pub var va: Int,
+    pub var section_offset: Int,
+    pub var direct: Bool,
+}
+
+fn pe_resolved_none() -> PeResolved {
+    return PeResolved { found: false, defined: false, va: 0, section_offset: 0, direct: false };
+}
+
+fn pe_resolve(
+    name: String,
+    object_index: Int,
+    loaded: [lk::LoadedObject],
+    placements: [[lk::LinkPlacement]],
+    outputs: [PeOutSection],
+    defined: &var lk::DefinedTable,
+    imports: [String],
+    iat_rva: Int,
+    iat_slot_offsets: [Int],
+    text_rva: Int,
+    thunk_offsets: [Int],
+) -> PeResolved {
+    let object = loaded[object_index].object;
+    var i = 0;
+    while (i < object.symbols.len()) {
+        let symbol = object.symbols[i];
+        if (symbol.name == name && symbol.has_section) {
+            let placement = placements[object_index][symbol.section];
+            if (!placement.has) {
+                return pe_resolved_none();
+            }
+            let va = 5368709120 + outputs[placement.index].rva + placement.offset
+                + symbol.value;
+            return PeResolved {
+                found: true,
+                defined: true,
+                va: va,
+                section_offset: placement.offset + symbol.value,
+                direct: false,
+            };
+        }
+        i = i + 1;
+    }
+    let slot = lk::link_defined_find(defined, name);
+    if (slot >= 0) {
+        let placement = placements[defined.loc_object[slot]][defined.loc_section[slot]];
+        if (!placement.has) {
+            return pe_resolved_none();
+        }
+        let va = 5368709120 + outputs[placement.index].rva + placement.offset
+            + defined.loc_value[slot];
+        return PeResolved {
+            found: true,
+            defined: true,
+            va: va,
+            section_offset: placement.offset + defined.loc_value[slot],
+            direct: false,
+        };
+    }
+    var key = name;
+    var imp_prefix = false;
+    if (name.starts_with("__imp_")) {
+        key = string::byte_slice(name, 6, name.len());
+        imp_prefix = true;
+    }
+    var index = 0 - 1;
+    var k = 0;
+    while (k < imports.len()) {
+        if (imports[k] == key) {
+            index = k;
+        }
+        k = k + 1;
+    }
+    if (index < 0) {
+        return pe_resolved_none();
+    }
+    if (imp_prefix) {
+        return PeResolved {
+            found: true,
+            defined: false,
+            va: 5368709120 + iat_rva + iat_slot_offsets[index],
+            section_offset: 0,
+            direct: false,
+        };
+    }
+    return PeResolved {
+        found: true,
+        defined: false,
+        va: 5368709120 + text_rva + thunk_offsets[index],
+        section_offset: 0,
+        direct: true,
+    };
+}
+
+fn pe_is_kernel32_import(name: String) -> Bool {
+    if (name == "CloseHandle" || name == "CreateDirectoryW" || name == "CreateFileW"
+        || name == "CreatePipe" || name == "CreateProcessW" || name == "DeleteFileW"
+        || name == "ExitProcess" || name == "FindClose" || name == "FindFirstFileW"
+        || name == "FindNextFileW" || name == "FormatMessageW" || name == "FreeLibrary"
+        || name == "GetCommandLineA" || name == "GetCommandLineW" || name == "GetConsoleMode"
+        || name == "GetEnvironmentStringsW" || name == "GetEnvironmentVariableW"
+        || name == "GetExitCodeProcess" || name == "GetFileAttributesW"
+        || name == "GetFileSizeEx" || name == "GetFileType" || name == "GetLastError"
+        || name == "GetModuleHandleW" || name == "GetProcAddress" || name == "GetStdHandle"
+        || name == "GetSystemTimeAsFileTime" || name == "GetTickCount64"
+        || name == "HeapAlloc" || name == "HeapFree" || name == "LoadLibraryW"
+        || name == "MultiByteToWideChar" || name == "PeekNamedPipe" || name == "ReadFile"
+        || name == "RemoveDirectoryW" || name == "SetFilePointerEx"
+        || name == "SetHandleInformation" || name == "Sleep" || name == "VirtualAlloc"
+        || name == "VirtualFree" || name == "WaitForSingleObject"
+        || name == "WideCharToMultiByte" || name == "WriteConsoleW" || name == "WriteFile") {
+        return true;
+    }
+    return false;
+}
+
+struct PeImportLookup {
+    pub var found: Bool,
+    pub var name: String,
+}
+
+fn pe_import_name_for(name: String) -> PeImportLookup {
+    var bare = name;
+    if (name.starts_with("__imp_")) {
+        bare = string::byte_slice(name, 6, name.len());
+    }
+    if (pe_is_kernel32_import(bare)) {
+        return PeImportLookup { found: true, name: bare };
+    }
+    return PeImportLookup { found: false, name: "" };
+}
+
+fn pe_declared_library(
+    options: lk::LinkOptions,
+    symbol: String,
+) -> Result<lk::LinkDeclaredImport, Error> {
+    var found_index = 0 - 1;
+    var i = 0;
+    while (i < options.allow_imports.len()) {
+        let binding = options.allow_imports[i];
+        if (binding.symbol == symbol) {
+            if (found_index >= 0) {
+                let previous = options.allow_imports[found_index];
+                if (previous.has_library != binding.has_library
+                    || (previous.has_library && previous.library != binding.library)) {
+                    var left: String = "kernel32.dll";
+                    if (previous.has_library) {
+                        left = previous.library;
+                    }
+                    var right: String = "kernel32.dll";
+                    if (binding.has_library) {
+                        right = binding.library;
+                    }
+                    return err(Error::new("symbol `" + symbol
+                        + "` is declared against multiple libraries (`" + left
+                        + "` and `" + right + "`)"));
+                }
+            } else {
+                found_index = i;
+            }
+        }
+        i = i + 1;
+    }
+    if (found_index < 0) {
+        return ok(lk::link_declared_import_empty());
+    }
+    return ok(lk::LinkDeclaredImport {
+        found: true,
+        allow: options.allow_imports[found_index],
+    });
+}
+
+fn pe_dll_add(
+    dll_names: &var [String],
+    dll_symbols: &var [[String]],
+    dll: String,
+    symbol: String,
+) -> Unit {
+    var index = 0 - 1;
+    var i = 0;
+    while (i < dll_names.len()) {
+        if (dll_names[i] == dll) {
+            index = i;
+        }
+        i = i + 1;
+    }
+    if (index < 0) {
+        var insert_at = 0;
+        while (insert_at < dll_names.len() && dll_names[insert_at] < dll) {
+            insert_at = insert_at + 1;
+        }
+        dll_names.push("");
+        var j = dll_names.len() - 1;
+        while (j > insert_at) {
+            dll_names.set(j, dll_names[j - 1]);
+            j = j - 1;
+        }
+        dll_names.set(insert_at, dll);
+        var empty: [String] = [];
+        dll_symbols.push(empty);
+        j = dll_symbols.len() - 1;
+        while (j > insert_at) {
+            dll_symbols.set(j, dll_symbols[j - 1]);
+            j = j - 1;
+        }
+        dll_symbols.set(insert_at, empty);
+        index = insert_at;
+    }
+    var symbols = dll_symbols[index];
+    lk::link_set_add(&var symbols, symbol);
+    dll_symbols.set(index, symbols);
+    return;
+}
+
+fn pe_dll_name_for(output: String) -> String {
+    var name = output;
+    if (name == "") {
+        return "tess.dll";
+    }
+    let base = string::byte_slice(name, name.len() - 1, name.len());
+    if (base == "/" || base == "\\") {
+        name = string::byte_slice(name, 0, name.len() - 1);
+    }
+    var sep = 0 - 1;
+    var i = 0;
+    while (i < name.len()) {
+        let byte = string::byte_at(name, i);
+        if (byte == 47 || byte == 92) {
+            sep = i;
+        }
+        i = i + 1;
+    }
+    if (sep >= 0) {
+        name = string::byte_slice(name, sep + 1, name.len());
+    }
+    if (name == "") {
+        return "tess.dll";
+    }
+    return name;
+}
+
+fn pe_read_addend(data: &var [UInt8], offset: Int, width: Int) -> Result<Int, Error> {
+    if (width == 8) {
+        if (offset < 0 || offset + 8 > data.len()) {
+            return err(Error::new("relocation offset outside section"));
+        }
+        var value = 0;
+        var i = 0;
+        while (i < 8) {
+            value = value + (data[offset + i] as Int) * (1 << (8 * i));
+            i = i + 1;
+        }
+        return ok(value);
+    }
+    if (offset < 0 || offset + 4 > data.len()) {
+        return err(Error::new("relocation offset outside section"));
+    }
+    var value = (data[offset] as Int) + (data[offset + 1] as Int) * 256
+        + (data[offset + 2] as Int) * 65536 + (data[offset + 3] as Int) * 16777216;
+    if (value >= 2147483648) {
+        value = value - 4294967296;
+    }
+    return ok(value);
+}
+
+struct PeRelocSite {
+    pub var rva: Int,
+    pub var kind: Int,
+}
+
+struct PePendingPatch {
+    pub var output_index: Int,
+    pub var offset: Int,
+    pub var kind: Int,
+    pub var value: Int,
+    pub var symbol: String,
+}
+
+fn pe_build_relocations(sites: [PeRelocSite]) -> [UInt8] {
+    var out: [UInt8] = [];
+    if (sites.len() == 0) {
+        return out;
+    }
+    // Sort by (rva, kind) and dedup.
+    var a = 1;
+    while (a < sites.len()) {
+        let key = sites[a];
+        var b = a - 1;
+        while (b >= 0 && (sites[b].rva > key.rva
+            || (sites[b].rva == key.rva && sites[b].kind > key.kind))) {
+            sites.set(b + 1, sites[b]);
+            b = b - 1;
+        }
+        sites.set(b + 1, key);
+        a = a + 1;
+    }
+    var sorted: [PeRelocSite] = [];
+    var i = 0;
+    while (i < sites.len()) {
+        if (sorted.len() == 0 || sorted[sorted.len() - 1].rva != sites[i].rva
+            || sorted[sorted.len() - 1].kind != sites[i].kind) {
+            sorted.push(sites[i]);
+        }
+        i = i + 1;
+    }
+    var index = 0;
+    while (index < sorted.len()) {
+        let page = sorted[index].rva - (sorted[index].rva % 4096);
+        var end = index;
+        while (end < sorted.len() && sorted[end].rva - (sorted[end].rva % 4096) == page) {
+            end = end + 1;
+        }
+        var entries: [Int] = [];
+        var k = index;
+        while (k < end) {
+            entries.push((sorted[k].kind << 12) + (sorted[k].rva % 4096));
+            k = k + 1;
+        }
+        // Sort entries.
+        a = 1;
+        while (a < entries.len()) {
+            let key = entries[a];
+            var b = a - 1;
+            while (b >= 0 && entries[b] > key) {
+                entries.set(b + 1, entries[b]);
+                b = b - 1;
+            }
+            entries.set(b + 1, key);
+            a = a + 1;
+        }
+        var block_size = 8 + entries.len() * 2;
+        let pad = (4 - block_size % 4) % 4;
+        block_size = block_size + pad;
+        lk::link_push_u32(&var out, page);
+        lk::link_push_u32(&var out, block_size);
+        k = 0;
+        while (k < entries.len()) {
+            lk::link_push_u16(&var out, entries[k]);
+            k = k + 1;
+        }
+        var p = 0;
+        while (p < pad) {
+            out.push(0 as UInt8);
+            p = p + 1;
+        }
+        index = end;
+    }
+    return out;
+}
+
+struct PeDirectory {
+    pub var rva: Int,
+    pub var size: Int,
+}
+
+fn pe_dir_none() -> PeDirectory {
+    return PeDirectory { rva: 0, size: 0 };
+}
+
+struct PeWriteImageArgs {
+    pub var sections: [PeOutSection],
+    pub var size_of_headers: Int,
+    pub var size_of_image: Int,
+    pub var entry_rva: Int,
+    pub var size_of_code: Int,
+    pub var size_of_initialized_data: Int,
+    pub var size_of_uninitialized_data: Int,
+    pub var dll_characteristics: Int,
+    pub var characteristics: Int,
+    pub var idata_directory: PeDirectory,
+    pub var exception_directory: PeDirectory,
+    pub var reloc_directory: PeDirectory,
+    pub var iat_directory: PeDirectory,
+    pub var export_directory: PeDirectory,
+    pub var resource_directory: PeDirectory,
+}
+
+fn pe_put_u16(data: &var [UInt8], at: Int, value: Int) -> Result<Unit, Error> {
+    if (at < 0 || at + 2 > data.len()) {
+        return err(Error::new("internal: PE write out of bounds"));
+    }
+    lk::link_put_u16(data, at, value);
+    return ok(());
+}
+
+fn pe_put_u32(data: &var [UInt8], at: Int, value: Int) -> Result<Unit, Error> {
+    if (at < 0 || at + 4 > data.len()) {
+        return err(Error::new("internal: PE write out of bounds"));
+    }
+    lk::link_put_u32(data, at, value & 4294967295);
+    return ok(());
+}
+
+fn pe_put_u64(data: &var [UInt8], at: Int, value: Int) -> Result<Unit, Error> {
+    if (at < 0 || at + 8 > data.len()) {
+        return err(Error::new("internal: PE write out of bounds"));
+    }
+    lk::link_put_u64(data, at, value);
+    return ok(());
+}
+
+fn pe_write_image(args: PeWriteImageArgs) -> Result<[UInt8], Error> {
+    let sections = args.sections;
+    var file = lk::link_zeros(args.size_of_headers);
+    file.set(0, 77 as UInt8);
+    file.set(1, 90 as UInt8);
+    pe_put_u32(&var file, 0x3c, 0x40)?;
+    file.set(0x40, 80 as UInt8);
+    file.set(0x41, 69 as UInt8);
+    file.set(0x42, 0 as UInt8);
+    file.set(0x43, 0 as UInt8);
+    pe_put_u16(&var file, 0x44, 0x8664)?;
+    pe_put_u16(&var file, 0x46, sections.len())?;
+    pe_put_u16(&var file, 0x54, 240)?;
+    pe_put_u16(&var file, 0x56, args.characteristics)?;
+
+    let opt = 0x58;
+    pe_put_u16(&var file, opt, 0x20b)?;
+    file.set(opt + 2, 1 as UInt8);
+    pe_put_u32(&var file, opt + 4, args.size_of_code)?;
+    pe_put_u32(&var file, opt + 8, args.size_of_initialized_data)?;
+    pe_put_u32(&var file, opt + 12, args.size_of_uninitialized_data)?;
+    pe_put_u32(&var file, opt + 16, args.entry_rva)?;
+    var base_of_code = 0;
+    var si = 0;
+    while (si < sections.len()) {
+        if (sections[si].name == ".text") {
+            base_of_code = sections[si].rva;
+        }
+        si = si + 1;
+    }
+    pe_put_u32(&var file, opt + 20, base_of_code)?;
+    pe_put_u64(&var file, opt + 24, 5368709120)?;
+    pe_put_u32(&var file, opt + 32, 4096)?;
+    pe_put_u32(&var file, opt + 36, 512)?;
+    pe_put_u16(&var file, opt + 40, 6)?;
+    pe_put_u16(&var file, opt + 48, 6)?;
+    pe_put_u32(&var file, opt + 56, args.size_of_image)?;
+    pe_put_u32(&var file, opt + 60, args.size_of_headers)?;
+    pe_put_u16(&var file, opt + 68, 3)?;
+    pe_put_u16(&var file, opt + 70, args.dll_characteristics)?;
+    pe_put_u64(&var file, opt + 72, 8388608)?;
+    pe_put_u64(&var file, opt + 80, 4096)?;
+    pe_put_u64(&var file, opt + 88, 1048576)?;
+    pe_put_u64(&var file, opt + 96, 4096)?;
+    pe_put_u32(&var file, opt + 108, 16)?;
+
+    var dirs: [PeDirectory] = [];
+    dirs.push(args.export_directory);
+    dirs.push(args.idata_directory);
+    dirs.push(args.resource_directory);
+    dirs.push(args.exception_directory);
+    dirs.push(pe_dir_none());
+    dirs.push(args.reloc_directory);
+    dirs.push(pe_dir_none());
+    dirs.push(pe_dir_none());
+    dirs.push(pe_dir_none());
+    dirs.push(pe_dir_none());
+    dirs.push(pe_dir_none());
+    dirs.push(pe_dir_none());
+    dirs.push(args.iat_directory);
+    dirs.push(pe_dir_none());
+    dirs.push(pe_dir_none());
+    dirs.push(pe_dir_none());
+    var di = 0;
+    while (di < 16) {
+        let at = opt + 112 + di * 8;
+        pe_put_u32(&var file, at, dirs[di].rva)?;
+        pe_put_u32(&var file, at + 4, dirs[di].size)?;
+        di = di + 1;
+    }
+
+    var strings: [UInt8] = [];
+    var long_offsets: [Int] = [];
+    si = 0;
+    while (si < sections.len()) {
+        if (sections[si].name.len() > 8) {
+            let offset = 4 + strings.len();
+            lk::link_append(&var strings, objr::obj_bytes_of_text(sections[si].name));
+            strings.push(0 as UInt8);
+            long_offsets.push(offset);
+        } else {
+            long_offsets.push(0 - 1);
+        }
+        si = si + 1;
+    }
+
+    let table = opt + 240;
+    si = 0;
+    while (si < sections.len()) {
+        let section = sections[si];
+        let at = table + si * 40;
+        var name = section.name;
+        if (long_offsets[si] >= 0) {
+            name = "/" + long_offsets[si].to_string();
+            if (name.len() > 8) {
+                return err(Error::new("section name offset for `" + section.name
+                    + "` does not fit in the PE section header"));
+            }
+        }
+        var ni = 0;
+        while (ni < name.len()) {
+            file.set(at + ni, (string::byte_at(name, ni) & 255) as UInt8);
+            ni = ni + 1;
+        }
+        pe_put_u32(&var file, at + 8, section.virtual_size)?;
+        pe_put_u32(&var file, at + 12, section.rva)?;
+        pe_put_u32(&var file, at + 16, section.raw_size)?;
+        pe_put_u32(&var file, at + 20, section.raw_offset)?;
+        pe_put_u32(&var file, at + 36, section.characteristics)?;
+        si = si + 1;
+    }
+
+    si = 0;
+    while (si < sections.len()) {
+        let section = sections[si];
+        if (section.raw_size != 0) {
+            let start = section.raw_offset;
+            let end = start + section.raw_size;
+            lk::link_resize_zeros(&var file, end);
+            var i = 0;
+            while (i < section.data.len()) {
+                file.set(start + i, section.data[i]);
+                i = i + 1;
+            }
+        }
+        si = si + 1;
+    }
+
+    if (strings.len() > 0) {
+        let table_offset = file.len();
+        pe_put_u32(&var file, 0x4c, table_offset)?;
+        let total = 4 + strings.len();
+        lk::link_push_u32(&var file, total);
+        lk::link_append(&var file, strings);
+    }
+    return ok(file);
+}
+
+pub fn link_pe(options: lk::LinkOptions) -> Result<lk::LinkSummary, Error> {
+    if (options.target != "" && options.target != "x86_64-pc-windows-msvc") {
+        return err(Error::new(
+            "E4020: `tessrc-link` PE output supports `x86_64-pc-windows-msvc` only (requested `"
+            + options.target + "`)"));
+    }
+    if (options.inputs.len() == 0) {
+        return err(Error::new("no input files"));
+    }
+    let paths = lk::link_sorted_unique_paths(options.inputs);
+    var loaded: [lk::LoadedObject] = [];
+    var archives: [lk::ArchiveGroup] = [];
+    var pi = 0;
+    while (pi < paths.len()) {
+        let path = paths[pi];
+        let bytes = lk::link_read_file_bytes(path)?;
+        if (bytes.len() >= 8 && bytes[0] as Int == 33 && bytes[1] as Int == 60
+            && bytes[2] as Int == 97 && bytes[3] as Int == 114) {
+            let raw_members = objr::obj_read_coff_archive(bytes)?;
+            var members: [lk::ArchiveMemberObject] = [];
+            var m = 0;
+            while (m < raw_members.len()) {
+                match (objr::obj_parse(raw_members[m].data)) {
+                    case ok(object) => {
+                        if (object.format != 1) {
+                            return err(Error::new(path
+                                + ": `tessrc-link` PE output accepts COFF x64 objects only; ELF inputs are rejected"));
+                        }
+                        members.push(lk::ArchiveMemberObject {
+                            name: raw_members[m].name,
+                            object: object,
+                            included: false,
+                        });
+                    }
+                    case err(error) => {
+                        return err(Error::new(path + " (" + raw_members[m].name + "): "
+                            + error.message));
+                    }
+                }
+                m = m + 1;
+            }
+            var a = 1;
+            while (a < members.len()) {
+                let key = members[a];
+                var b = a - 1;
+                while (b >= 0 && members[b].name > key.name) {
+                    members.set(b + 1, members[b]);
+                    b = b - 1;
+                }
+                members.set(b + 1, key);
+                a = a + 1;
+            }
+            archives.push(lk::ArchiveGroup { path: path, members: members });
+        } else {
+            match (objr::obj_parse(bytes)) {
+                case ok(object) => {
+                    if (object.format != 1) {
+                        return err(Error::new(path
+                            + ": `tessrc-link` PE output accepts COFF x64 objects only; ELF inputs are rejected"));
+                    }
+                    loaded.push(lk::LoadedObject { origin: path, object: object });
+                }
+                case err(error) => {
+                    return err(Error::new(path + ": " + error.message));
+                }
+            }
+        }
+        pi = pi + 1;
+    }
+
+    let input_object_count = loaded.len();
+    var defined = lk::link_defined_new();
+    pi = 0;
+    while (pi < loaded.len()) {
+        lk::link_define_object_symbols(loaded[pi].origin, pi, loaded[pi].object,
+            &var defined)?;
+        pi = pi + 1;
+    }
+
+    var has_entry = true;
+    var entry = "_start";
+    if (options.shared) {
+        if (options.has_entry) {
+            entry = options.entry;
+        } else {
+            has_entry = false;
+            entry = "";
+        }
+    } else if (options.has_entry) {
+        entry = options.entry;
+    }
+
+    var requested_exports = lk::link_sorted_unique(options.exports);
+
+    // Pull archive members until every referenced symbol is resolved or
+    // cannot be resolved by an archive.
+    while (true) {
+        var needed = lk::link_collect_needed(has_entry, entry, &var loaded);
+        if (options.shared) {
+            var e = 0;
+            while (e < requested_exports.len()) {
+                lk::link_set_add(&var needed, requested_exports[e]);
+                e = e + 1;
+            }
+        }
+        var pulled = false;
+        var n = 0;
+        while (n < needed.len()) {
+            let name = needed[n];
+            if (!lk::link_defined_contains(&var defined, name)) {
+                let hit = lk::link_find_archive_definition(&var archives, name);
+                if (hit.found) {
+                    let member_path = archives[hit.group].path;
+                    let member_name = archives[hit.group].members[hit.member].name;
+                    let object = archives[hit.group].members[hit.member].object;
+                    lk::link_mark_archive_included(&var archives, hit.group, hit.member);
+                    let origin = member_path + " (" + member_name + ")";
+                    let index = loaded.len();
+                    lk::link_define_object_symbols(origin, index, object, &var defined)?;
+                    loaded.push(lk::LoadedObject { origin: origin, object: object });
+                    pulled = true;
+                    n = needed.len();
+                }
+            }
+            n = n + 1;
+        }
+        if (!pulled) {
+            break;
+        }
+    }
+
+    if (has_entry && !lk::link_defined_contains(&var defined, entry)) {
+        return err(Error::new("undefined entry symbol `" + entry + "`"));
+    }
+
+    // Classify undefined symbols into DLL import groups.
+    var dll_names: [String] = [];
+    var dll_symbol_lists: [[String]] = [];
+    var hard_missing: [String] = [];
+    var needed = lk::link_collect_needed(has_entry, entry, &var loaded);
+    if (options.shared) {
+        var e = 0;
+        while (e < requested_exports.len()) {
+            lk::link_set_add(&var needed, requested_exports[e]);
+            e = e + 1;
+        }
+    }
+    var ni = 0;
+    while (ni < needed.len()) {
+        let name = needed[ni];
+        if (!lk::link_defined_contains(&var defined, name)) {
+            let lookup = pe_import_name_for(name);
+            if (lookup.found) {
+                pe_dll_add(&var dll_names, &var dll_symbol_lists, "kernel32.dll",
+                    lookup.name);
+            } else {
+                var bare = name;
+                if (name.starts_with("__imp_")) {
+                    bare = string::byte_slice(name, 6, name.len());
+                }
+                let declared = pe_declared_library(options, bare)?;
+                if (declared.found) {
+                    var dll: String = "kernel32.dll";
+                    if (declared.allow.has_library) {
+                        dll = declared.allow.library;
+                    }
+                    pe_dll_add(&var dll_names, &var dll_symbol_lists, dll, bare);
+                } else {
+                    hard_missing.push(name);
+                }
+            }
+        }
+        ni = ni + 1;
+    }
+    if (hard_missing.len() > 0) {
+        var joined = "";
+        var h = 0;
+        while (h < hard_missing.len()) {
+            if (h > 0) {
+                joined = joined + ", ";
+            }
+            joined = joined + hard_missing[h];
+            h = h + 1;
+        }
+        return err(Error::new("undefined symbol: " + joined));
+    }
+
+    var imports: [String] = [];
+    var d = 0;
+    while (d < dll_names.len()) {
+        var s = 0;
+        while (s < dll_symbol_lists[d].len()) {
+            let symbol = dll_symbol_lists[d][s];
+            var dup = false;
+            var q = 0;
+            while (q < imports.len()) {
+                if (imports[q] == symbol) {
+                    dup = true;
+                }
+                q = q + 1;
+            }
+            if (dup) {
+                return err(Error::new("symbol `" + symbol
+                    + "` is imported from multiple DLLs"));
+            }
+            imports.push(symbol);
+            s = s + 1;
+        }
+        d = d + 1;
+    }
+
+    var exports: [String] = [];
+    if (options.shared) {
+        var names: [String] = [];
+        pi = 0;
+        while (pi < defined.names.len()) {
+            let name = defined.names[pi];
+            let slot = lk::link_defined_find(&var defined, name);
+            if (slot >= 0 && defined.loc_object[slot] < input_object_count) {
+                lk::link_set_add(&var names, name);
+            }
+            pi = pi + 1;
+        }
+        var e = 0;
+        while (e < requested_exports.len()) {
+            let name = requested_exports[e];
+            if (lk::link_defined_contains(&var defined, name)) {
+                lk::link_set_add(&var names, name);
+            }
+            e = e + 1;
+        }
+        if (names.len() == 0) {
+            return err(Error::new(
+                "DLL has no exported symbols (no global definitions in the input objects)"));
+        }
+        exports = names;
+    }
+
+    // Merge input sections.
+    var outputs: [PeOutSection] = [];
+    outputs.push(pe_out_new(".text", 32 | 536870912 | 1073741824 | 5242880));
+    outputs.push(pe_out_new(".rdata", 64 | 1073741824 | 4194304));
+    outputs.push(pe_out_new(".data", 64 | 1073741824 | 2147483648 | 4194304));
+    outputs.push(pe_out_new(".bss", 128 | 1073741824 | 2147483648 | 4194304));
+    outputs.push(pe_out_new(".pdata", 64 | 1073741824 | 3145728));
+    outputs.push(pe_out_new(".xdata", 64 | 1073741824 | 3145728));
+    outputs.push(pe_out_new(".idata", 64 | 1073741824 | 2147483648 | 3145728));
+    outputs.push(pe_out_new(".edata", 64 | 1073741824 | 3145728));
+    outputs.push(pe_out_new(".rsrc", 64 | 1073741824 | 3145728));
+    outputs.push(pe_out_new(".reloc", 64 | 1073741824 | 33554432 | 2097152));
+    var bss0 = outputs[3];
+    bss0.is_bss = true;
+    outputs.set(3, bss0);
+
+    // Debug sections merged by name, sorted.
+    var debug_names: [String] = [];
+    pi = 0;
+    while (pi < loaded.len()) {
+        let object = loaded[pi].object;
+        var s = 0;
+        while (s < object.sections.len()) {
+            if (object.sections[s].kind == 7) {
+                lk::link_set_add(&var debug_names, object.sections[s].name);
+            }
+            s = s + 1;
+        }
+        pi = pi + 1;
+    }
+    var debug_prefix = outputs.len();
+    var dbg = 0;
+    while (dbg < debug_names.len()) {
+        outputs.push(pe_out_new(debug_names[dbg],
+            64 | 1073741824 | 33554432));
+        dbg = dbg + 1;
+    }
+
+    var placements_list: [[lk::LinkPlacement]] = [];
+    pi = 0;
+    while (pi < loaded.len()) {
+        let object = loaded[pi].object;
+        let origin = loaded[pi].origin;
+        var placement: [lk::LinkPlacement] = [];
+        var s = 0;
+        while (s < object.sections.len()) {
+            placement.push(lk::link_placement_none());
+            s = s + 1;
+        }
+        s = 0;
+        while (s < object.sections.len()) {
+            let section = object.sections[s];
+            var out_index = 0 - 1;
+            if (section.kind == 7) {
+                var found = false;
+                var d2 = 0;
+                while (d2 < debug_names.len()) {
+                    if (debug_names[d2] == section.name) {
+                        out_index = debug_prefix + d2;
+                        found = true;
+                    }
+                    d2 = d2 + 1;
+                }
+                if (!found) {
+                    return err(Error::new("internal: debug section output missing"));
+                }
+            } else if (section.kind == 0) {
+                out_index = 0;
+            } else if (section.kind == 1) {
+                out_index = 1;
+            } else if (section.kind == 2) {
+                out_index = 2;
+            } else if (section.kind == 3) {
+                out_index = 3;
+            } else if (section.kind == 4) {
+                out_index = 4;
+            } else if (section.kind == 5) {
+                out_index = 5;
+            } else if (section.kind == 9) {
+                out_index = 8;
+            } else if (section.kind == 8) {
+                s = s + 1;
+                continue;
+            } else if (section.kind == 6) {
+                return err(Error::new("section `" + section.name + "` in " + origin
+                    + " is not supported in PE output (Windows uses .pdata/.xdata unwind data)"));
+            } else {
+                return err(Error::new("section `" + section.name + "` in " + origin
+                    + " is not supported in PE output"));
+            }
+            var out = outputs[out_index];
+            var align = section.align;
+            if (align < 1) {
+                align = 1;
+            }
+            if (out.align < align) {
+                out.align = align;
+            }
+            let offset = lk::link_align_up(out.data.len(), align);
+            lk::link_resize_zeros(&var out.data, offset);
+            placement.set(s, lk::LinkPlacement {
+                has: true,
+                index: out_index,
+                offset: offset,
+            });
+            lk::link_append(&var out.data, section.data);
+            outputs.set(out_index, out);
+            s = s + 1;
+        }
+        placements_list.push(placement);
+        pi = pi + 1;
+    }
+
+    // Reserve import thunks in .text.
+    var thunk_offsets: [Int] = [];
+    ni = 0;
+    while (ni < imports.len()) {
+        let offset = lk::link_align_up(outputs[0].data.len(), 16);
+        pe_resize_output(&var outputs, 0, offset + 16, 144);
+        pe_output_zero_align(&var outputs, 0, 16);
+        thunk_offsets.push(offset);
+        ni = ni + 1;
+    }
+
+    var has_idata = false;
+    var idata_layout = pe_idata_layout_new();
+    if (imports.len() > 0) {
+        idata_layout = pe_idata_build(dll_names, dll_symbol_lists);
+        pe_resize_output(&var outputs, 6, idata_layout.size, 0);
+        pe_output_zero_align(&var outputs, 6, 4);
+        has_idata = true;
+    }
+
+    var has_export_layout = false;
+    var export_layout = pe_export_layout_new();
+    var dll_name = pe_dll_name_for(options.output);
+    if (options.shared) {
+        export_layout = pe_export_build(exports, dll_name);
+        pe_resize_output(&var outputs, 7, export_layout.size, 0);
+        pe_output_zero_align(&var outputs, 7, 4);
+        has_export_layout = true;
+    }
+
+    var has_base_reloc = false;
+    pi = 0;
+    while (pi < loaded.len()) {
+        let object = loaded[pi].object;
+        var s = 0;
+        while (s < object.sections.len()) {
+            if (placements_list[pi][s].has) {
+                var r = 0;
+                while (r < object.sections[s].relocs.len()) {
+                    let kind = object.sections[s].relocs[r].kind;
+                    if (kind == 2 || kind == 3) {
+                        has_base_reloc = true;
+                    }
+                    r = r + 1;
+                }
+            }
+            s = s + 1;
+        }
+        pi = pi + 1;
+    }
+
+    // Lay out headers and sections.
+    var section_count = 0;
+    var oi = 0;
+    while (oi < outputs.len()) {
+        if (outputs[oi].data.len() > 0 || (oi == 9 && has_base_reloc)) {
+            section_count = section_count + 1;
+        }
+        oi = oi + 1;
+    }
+    if (section_count == 0) {
+        return err(Error::new("no sections to link"));
+    }
+    let header_size = 64 + 4 + 20 + 240 + section_count * 40;
+    let size_of_headers = lk::link_align_up(header_size, 512);
+    var rva_cursor = size_of_headers;
+    var file_cursor = size_of_headers;
+    oi = 0;
+    while (oi < outputs.len()) {
+        if (oi != 9 && outputs[oi].data.len() > 0) {
+            var out = outputs[oi];
+            out.virtual_size = out.data.len();
+            out.rva = lk::link_align_up(rva_cursor, 4096);
+            if (out.is_bss) {
+                out.raw_size = 0;
+            } else {
+                out.raw_size = lk::link_align_up(out.data.len(), 512);
+            }
+            if (out.raw_size > 0) {
+                out.raw_offset = lk::link_align_up(file_cursor, 512);
+            } else {
+                out.raw_offset = 0;
+            }
+            rva_cursor = out.rva + lk::link_align_up(out.virtual_size, 4096);
+            if (out.raw_size > 0) {
+                file_cursor = out.raw_offset + out.raw_size;
+            }
+            outputs.set(oi, out);
+        }
+        oi = oi + 1;
+    }
+
+    var idata_directory = pe_dir_none();
+    var iat_directory = pe_dir_none();
+    var iat_rva = 0;
+    var iat_slot_offsets: [Int] = [];
+    if (has_idata) {
+        var out = outputs[6];
+        var data = out.data;
+        let base_rva = out.rva;
+        let iat_base_rva = base_rva + idata_layout.iat_offset;
+        iat_rva = iat_base_rva;
+        iat_slot_offsets = idata_layout.iat_slot_offsets;
+        var di2 = 0;
+        while (di2 < idata_layout.dlls.len()) {
+            let dll = idata_layout.dlls[di2];
+            let descriptor = 20 * di2;
+            pe_put_u32(&var data, descriptor, base_rva + dll.ilt_offset)?;
+            pe_put_u32(&var data, descriptor + 4, 0)?;
+            pe_put_u32(&var data, descriptor + 8, 0)?;
+            pe_put_u32(&var data, descriptor + 12, base_rva + dll.name_offset)?;
+            pe_put_u32(&var data, descriptor + 16, base_rva + dll.iat_offset)?;
+            var hi = 0;
+            while (hi < dll.hint_offsets.len()) {
+                let entry = base_rva + dll.hint_offsets[hi];
+                pe_put_u64(&var data, dll.ilt_offset + 8 * hi, entry)?;
+                pe_put_u64(&var data, dll.iat_offset + 8 * hi, entry)?;
+                hi = hi + 1;
+            }
+            pe_put_u64(&var data, dll.ilt_offset + 8 * dll.symbols.len(), 0)?;
+            pe_put_u64(&var data, dll.iat_offset + 8 * dll.symbols.len(), 0)?;
+            hi = 0;
+            while (hi < dll.symbols.len()) {
+                let at = dll.hint_offsets[hi];
+                pe_put_u16(&var data, at, 0)?;
+                let start = at + 2;
+                let end = start + dll.symbols[hi].len();
+                if (end >= data.len()) {
+                    return err(Error::new("internal: import hint/name table overflow"));
+                }
+                var c = 0;
+                while (c < dll.symbols[hi].len()) {
+                    data.set(start + c, (string::byte_at(dll.symbols[hi], c) & 255) as UInt8);
+                    c = c + 1;
+                }
+                data.set(end, 0 as UInt8);
+                hi = hi + 1;
+            }
+            let dll_at = dll.name_offset;
+            let dll_end = dll_at + dll.name.len();
+            if (dll_end >= data.len()) {
+                return err(Error::new("internal: import DLL name overflow"));
+            }
+            var c2 = 0;
+            while (c2 < dll.name.len()) {
+                data.set(dll_at + c2, (string::byte_at(dll.name, c2) & 255) as UInt8);
+                c2 = c2 + 1;
+            }
+            data.set(dll_end, 0 as UInt8);
+            di2 = di2 + 1;
+        }
+        out.data = data;
+        outputs.set(6, out);
+        idata_directory = PeDirectory {
+            rva: base_rva,
+            size: 20 * (idata_layout.dlls.len() + 1),
+        };
+        iat_directory = PeDirectory { rva: iat_base_rva, size: idata_layout.iat_size };
+    }
+
+    var export_directory = pe_dir_none();
+    if (has_export_layout) {
+        var function_rvas: [Int] = [];
+        var ei = 0;
+        while (ei < exports.len()) {
+            let name = exports[ei];
+            let slot = lk::link_defined_find(&var defined, name);
+            if (slot < 0) {
+                return err(Error::new("internal: exported symbol `" + name
+                    + "` is undefined"));
+            }
+            let placement = placements_list[defined.loc_object[slot]][defined.loc_section[slot]];
+            if (!placement.has) {
+                return err(Error::new("internal: exported symbol `" + name
+                    + "` has no placement"));
+            }
+            let rva = outputs[placement.index].rva + placement.offset
+                + defined.loc_value[slot];
+            if (rva < 0 || rva > 4294967295) {
+                return err(Error::new("export `" + name + "` exceeds the 32-bit RVA space"));
+            }
+            function_rvas.push(rva);
+            ei = ei + 1;
+        }
+        var out = outputs[7];
+        var data = out.data;
+        let base_rva = out.rva;
+        pe_put_u32(&var data, 0, 0)?;
+        pe_put_u32(&var data, 4, 0)?;
+        pe_put_u16(&var data, 8, 0)?;
+        pe_put_u16(&var data, 10, 0)?;
+        pe_put_u32(&var data, 12, base_rva + export_layout.dll_name_offset)?;
+        pe_put_u32(&var data, 16, 1)?;
+        pe_put_u32(&var data, 20, exports.len())?;
+        pe_put_u32(&var data, 24, exports.len())?;
+        pe_put_u32(&var data, 28, base_rva + export_layout.eat_offset)?;
+        pe_put_u32(&var data, 32, base_rva + export_layout.names_offset)?;
+        pe_put_u32(&var data, 36, base_rva + export_layout.ordinals_offset)?;
+        ei = 0;
+        while (ei < exports.len()) {
+            pe_put_u32(&var data, export_layout.eat_offset + 4 * ei, function_rvas[ei])?;
+            pe_put_u32(&var data, export_layout.names_offset + 4 * ei,
+                base_rva + export_layout.name_offsets[ei])?;
+            pe_put_u16(&var data, export_layout.ordinals_offset + 2 * ei, ei)?;
+            ei = ei + 1;
+        }
+        ei = 0;
+        while (ei < exports.len()) {
+            let at = export_layout.name_offsets[ei];
+            let end = at + exports[ei].len();
+            if (end >= data.len()) {
+                return err(Error::new("internal: export name table overflow"));
+            }
+            var c = 0;
+            while (c < exports[ei].len()) {
+                data.set(at + c, (string::byte_at(exports[ei], c) & 255) as UInt8);
+                c = c + 1;
+            }
+            data.set(end, 0 as UInt8);
+            ei = ei + 1;
+        }
+        let dll_at = export_layout.dll_name_offset;
+        let dll_end = dll_at + dll_name.len();
+        if (dll_end >= data.len()) {
+            return err(Error::new("internal: export DLL name overflow"));
+        }
+        var c2 = 0;
+        while (c2 < dll_name.len()) {
+            data.set(dll_at + c2, (string::byte_at(dll_name, c2) & 255) as UInt8);
+            c2 = c2 + 1;
+        }
+        data.set(dll_end, 0 as UInt8);
+        out.data = data;
+        outputs.set(7, out);
+        export_directory = PeDirectory { rva: base_rva, size: export_layout.size };
+    }
+
+    // Fill import thunks.
+    let text_rva = outputs[0].rva;
+    ni = 0;
+    while (ni < imports.len()) {
+        let iat_slot = 5368709120 + iat_rva + iat_slot_offsets[ni];
+        let thunk_va = 5368709120 + text_rva + thunk_offsets[ni];
+        let displacement = iat_slot - (thunk_va + 6);
+        if (displacement < 0 - 2147483648 || displacement > 2147483647) {
+            return err(Error::new("import thunk displacement for `" + imports[ni]
+                + "` does not fit in 32 bits"));
+        }
+        var out = outputs[0];
+        let at = thunk_offsets[ni];
+        out.data.set(at, 255 as UInt8);
+        out.data.set(at + 1, 37 as UInt8);
+        lk::link_put_u32(&var out.data, at + 2, displacement & 4294967295);
+        outputs.set(0, out);
+        ni = ni + 1;
+    }
+
+    // Apply relocations and collect base-relocation sites.
+    var reloc_sites: [PeRelocSite] = [];
+    var pending: [PePendingPatch] = [];
+    pi = 0;
+    while (pi < loaded.len()) {
+        let object = loaded[pi].object;
+        let origin = loaded[pi].origin;
+        var s = 0;
+        while (s < object.sections.len()) {
+            let placement = placements_list[pi][s];
+            if (placement.has) {
+                let section = object.sections[s];
+                var r = 0;
+                while (r < section.relocs.len()) {
+                    let reloc = section.relocs[r];
+                    let resolved = pe_resolve(reloc.symbol, pi, loaded, placements_list,
+                        outputs, &var defined, imports, iat_rva, iat_slot_offsets,
+                        text_rva, thunk_offsets);
+                    if (!resolved.found) {
+                        return err(Error::new("internal: unresolved symbol `" + reloc.symbol
+                            + "` referenced by " + origin));
+                    }
+                    let patch_offset = placement.offset + reloc.offset;
+                    var width = 4;
+                    if (reloc.kind == 2) {
+                        width = 8;
+                    }
+                    let addend = pe_read_addend(&var outputs[placement.index].data,
+                        patch_offset, width)?;
+                    let site_rva = outputs[placement.index].rva + patch_offset;
+                    if (site_rva < 0 || site_rva > 4294967295) {
+                        return err(Error::new("image address space exceeds 32-bit RVAs"));
+                    }
+                    var value = 0;
+                    if (reloc.kind == 0 || reloc.kind == 1) {
+                        var target = resolved.va;
+                        if (!resolved.defined) {
+                            if (!resolved.direct) {
+                                return err(Error::new("import `" + reloc.symbol
+                                    + "` is referenced by a non-call relocation in " + origin
+                                    + " (only call-site thunks are supported)"));
+                            }
+                        }
+                        let p = 5368709120 + site_rva;
+                        let displacement = target + addend - p;
+                        if (displacement < 0 - 2147483648 || displacement > 2147483647) {
+                            return err(Error::new("relocation overflow for `" + reloc.symbol
+                                + "` in " + origin + ": " + displacement.to_string()
+                                + " does not fit in 32 bits"));
+                        }
+                        value = displacement & 4294967295;
+                    } else if (reloc.kind == 2) {
+                        reloc_sites.push(PeRelocSite {
+                            rva: site_rva,
+                            kind: 10,
+                        });
+                        value = resolved.va + addend;
+                    } else if (reloc.kind == 3) {
+                        let absolute = resolved.va + addend;
+                        if (absolute < 0 || absolute > 4294967295) {
+                            return err(Error::new("absolute 32-bit relocation for `"
+                                + reloc.symbol + "` in " + origin
+                                + " cannot represent 0x" + lk::link_hex(absolute)
+                                + " with image base 0x" + lk::link_hex(5368709120)));
+                        }
+                        reloc_sites.push(PeRelocSite {
+                            rva: site_rva,
+                            kind: 3,
+                        });
+                        value = absolute;
+                    } else if (reloc.kind == 4) {
+                        let rva = resolved.va + addend - 5368709120;
+                        if (rva < 0 || rva > 4294967295) {
+                            return err(Error::new("RVA relocation for `" + reloc.symbol
+                                + "` in " + origin + " does not fit in 32 bits"));
+                        }
+                        value = rva;
+                    } else {
+                        if (!resolved.defined) {
+                            return err(Error::new("section-relative relocation for import `"
+                                + reloc.symbol + "` in " + origin + " is not supported"));
+                        }
+                        let v = resolved.section_offset + addend;
+                        if (v < 0 || v > 4294967295) {
+                            return err(Error::new("section-relative relocation for `"
+                                + reloc.symbol + "` in " + origin
+                                + " does not fit in 32 bits"));
+                        }
+                        value = v;
+                    }
+                    pending.push(PePendingPatch {
+                        output_index: placement.index,
+                        offset: patch_offset,
+                        kind: reloc.kind,
+                        value: value,
+                        symbol: reloc.symbol,
+                    });
+                    r = r + 1;
+                }
+            }
+            s = s + 1;
+        }
+        pi = pi + 1;
+    }
+    var pp = 0;
+    while (pp < pending.len()) {
+        let item = pending[pp];
+        var out = outputs[item.output_index];
+        var data = out.data;
+        lk::link_write_patched(&var data, item.offset, item.kind, item.value,
+            item.symbol)?;
+        out.data = data;
+        outputs.set(item.output_index, out);
+        pp = pp + 1;
+    }
+
+    // Build `.reloc` and lay it out after the other sections.
+    var reloc_directory = pe_dir_none();
+    if (has_base_reloc) {
+        let data = pe_build_relocations(reloc_sites);
+        if (data.len() == 0) {
+            return err(Error::new(
+                "internal: base relocations were expected but none were produced"));
+        }
+        var out = outputs[9];
+        out.virtual_size = data.len();
+        out.rva = lk::link_align_up(rva_cursor, 4096);
+        out.raw_size = lk::link_align_up(out.virtual_size, 512);
+        out.raw_offset = lk::link_align_up(file_cursor, 512);
+        out.data = data;
+        rva_cursor = out.rva + lk::link_align_up(out.virtual_size, 4096);
+        outputs.set(9, out);
+        reloc_directory = PeDirectory { rva: out.rva, size: out.virtual_size };
+    }
+    let size_of_image = lk::link_align_up(rva_cursor, 4096);
+
+    var entry_rva = 0;
+    if (has_entry) {
+        let slot = lk::link_defined_find(&var defined, entry);
+        if (slot < 0) {
+            return err(Error::new("undefined entry symbol `" + entry + "`"));
+        }
+        let placement = placements_list[defined.loc_object[slot]][defined.loc_section[slot]];
+        if (!placement.has) {
+            return err(Error::new("internal: entry symbol has no placement"));
+        }
+        entry_rva = outputs[placement.index].rva + placement.offset + defined.loc_value[slot];
+    }
+    if (entry_rva < 0 || entry_rva > 4294967295) {
+        return err(Error::new("entry point exceeds 32-bit RVAs"));
+    }
+
+    var exception_directory = pe_dir_none();
+    if (outputs[4].data.len() > 0) {
+        exception_directory = PeDirectory {
+            rva: outputs[4].rva,
+            size: outputs[4].virtual_size,
+        };
+    }
+    var resource_directory = pe_dir_none();
+    if (outputs[8].data.len() > 0) {
+        resource_directory = PeDirectory {
+            rva: outputs[8].rva,
+            size: outputs[8].virtual_size,
+        };
+    }
+
+    var sections: [PeOutSection] = [];
+    oi = 0;
+    while (oi < outputs.len()) {
+        if (outputs[oi].data.len() > 0 || (oi == 9 && has_base_reloc)) {
+            sections.push(outputs[oi]);
+        }
+        oi = oi + 1;
+    }
+    // Sort by ascending RVA.
+    var a2 = 1;
+    while (a2 < sections.len()) {
+        let key = sections[a2];
+        var b2 = a2 - 1;
+        while (b2 >= 0 && sections[b2].rva > key.rva) {
+            sections.set(b2 + 1, sections[b2]);
+            b2 = b2 - 1;
+        }
+        sections.set(b2 + 1, key);
+        a2 = a2 + 1;
+    }
+
+    let text_raw = outputs[0].raw_size;
+    var initialized_data = 0;
+    var sc = 0;
+    while (sc < sections.len()) {
+        if (sections[sc].name != ".text" && !sections[sc].is_bss) {
+            initialized_data = initialized_data + sections[sc].raw_size;
+        }
+        sc = sc + 1;
+    }
+    var uninitialized_data = 0;
+    if (outputs[3].data.len() > 0) {
+        uninitialized_data = outputs[3].virtual_size;
+    }
+    var dll_characteristics: Int = 256 | 32
+        | 32768;
+    if (has_base_reloc) {
+        dll_characteristics = dll_characteristics | 64;
+    }
+    var characteristics: Int = 2 | 32;
+    if (options.shared) {
+        characteristics = characteristics | 8192;
+    }
+    if (!has_base_reloc) {
+        characteristics = characteristics | 1;
+    }
+
+    let image: [UInt8] = pe_write_image(PeWriteImageArgs {
+        sections: sections,
+        size_of_headers: size_of_headers,
+        size_of_image: size_of_image,
+        entry_rva: entry_rva,
+        size_of_code: text_raw,
+        size_of_initialized_data: initialized_data,
+        size_of_uninitialized_data: uninitialized_data,
+        dll_characteristics: dll_characteristics,
+        characteristics: characteristics,
+        idata_directory: idata_directory,
+        exception_directory: exception_directory,
+        reloc_directory: reloc_directory,
+        iat_directory: iat_directory,
+        export_directory: export_directory,
+        resource_directory: resource_directory,
+    })?;
+
+    match (fs::write_bytes(options.output, image)) {
+        case ok(_) => {}
+        case err(error) => {
+            return err(Error::new("cannot write " + options.output + ": "
+                + error.message));
+        }
+    }
+
+    var sym_names: [String] = [];
+    var sym_addrs: [Int] = [];
+    pi = 0;
+    while (pi < defined.names.len()) {
+        let name = defined.names[pi];
+        let slot = lk::link_defined_find(&var defined, name);
+        if (slot >= 0) {
+            let placement = placements_list[defined.loc_object[slot]][defined.loc_section[slot]];
+            if (placement.has) {
+                sym_names.push(name);
+                sym_addrs.push(5368709120 + outputs[placement.index].rva
+                    + placement.offset + defined.loc_value[slot]);
+            }
+        }
+        pi = pi + 1;
+    }
+    var a3 = 1;
+    while (a3 < sym_names.len()) {
+        let key_name = sym_names[a3];
+        let key_addr = sym_addrs[a3];
+        var b3 = a3 - 1;
+        while (b3 >= 0 && sym_names[b3] > key_name) {
+            sym_names.set(b3 + 1, sym_names[b3]);
+            sym_addrs.set(b3 + 1, sym_addrs[b3]);
+            b3 = b3 - 1;
+        }
+        sym_names.set(b3 + 1, key_name);
+        sym_addrs.set(b3 + 1, key_addr);
+        a3 = a3 + 1;
+    }
+
+    var summary_entry = "";
+    if (has_entry) {
+        summary_entry = entry;
+    }
+    return ok(lk::LinkSummary {
+        entry: summary_entry,
+        entry_address: 5368709120 + entry_rva,
+        text_size: outputs[0].virtual_size,
+        rodata_size: outputs[1].virtual_size,
+        data_size: outputs[2].virtual_size,
+        symbol_names: sym_names,
+        symbol_addrs: sym_addrs,
+        dynamic_imports: imports,
+        shared: options.shared,
+        exports: exports,
+    });
+}

@@ -1,6 +1,6 @@
 //! Self-hosted PE32+ linker (v0.5 M22J/M22K/M22L).
 //!
-//! `tess-link` consumes COFF x64 objects and COFF/GNU archives, resolves global
+//! `tessrc-link` consumes COFF x64 objects and COFF/GNU archives, resolves global
 //! symbols (pulling archive members on demand), applies the relocation kinds
 //! emitted by the M20 assembler and writes a PE32+ console executable or DLL.
 //!
@@ -1168,7 +1168,7 @@ fn validate_target(target: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "E4020: `tess-link` PE output supports `{HOST_TARGET}` only (requested `{target}`)"
+        "E4020: `tessrc-link` PE output supports `{HOST_TARGET}` only (requested `{target}`)"
     ))
 }
 
@@ -1222,7 +1222,7 @@ fn parse_archive_member(path: &Path, member: ArchiveMember) -> Result<ArchiveMem
 fn require_coff(object: &ObjectFile, path: &Path) -> Result<(), String> {
     if object.format != ObjectFormat::CoffX64 {
         return Err(format!(
-            "{}: `tess-link` PE output accepts COFF x64 objects only; ELF inputs are rejected",
+            "{}: `tessrc-link` PE output accepts COFF x64 objects only; ELF inputs are rejected",
             path.display()
         ));
     }

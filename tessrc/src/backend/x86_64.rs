@@ -15,7 +15,7 @@
 //! * every array element occupies 8 bytes.
 //!
 //! The emitted program is encoded by the self-hosted assembler and linked with
-//! `tess-link` against the Tess runtime archive; no external `as`/`cc` is used.
+//! `tessrc-link` against the Tess runtime archive; no external `as`/`cc` is used.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;

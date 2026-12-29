@@ -13,7 +13,7 @@
 /// `TessStrView`/`TessSliceView`), matching M22Q; Linux SysV passes
 /// `{data, len}` in two integer registers. The caller turns the module into
 /// an ELF64/COFF object with the self-hosted assembler and links it with
-/// `tess-link --shared`.
+/// `tessrc-link --shared`.
 
 import "15_ast.tess" as ast;
 import "87_abi.tess" as abi;
@@ -37,7 +37,7 @@ pub fn cdl_msg_slice() -> String {
 }
 
 /// Runtime ABI helpers exported by every Tess cdylib (M22G). Ordered
-/// lexicographically; `tess-link` sorts and de-duplicates requested exports
+/// lexicographically; `tessrc-link` sorts and de-duplicates requested exports
 /// again, so the order only mirrors the reference list.
 pub fn cdl_export_names() -> [String] {
     var names: [String] = [];

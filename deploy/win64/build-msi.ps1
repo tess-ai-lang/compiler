@@ -3,7 +3,7 @@
 # The package bundles both compilers built separately:
 #   - tessrc: the Rust reference compiler (cargo build --release)
 #   - tessc:  the self-hosted compiler (built by tessrc via tessc/build.ps1)
-# along with the files they need at run time: tess-link, tess-res, tess-objdump,
+# along with the files they need at run time: tessrc-link, tessrc-res, tessrc-objdump,
 # the runtime source tree, and the prebuilt Windows runtime archive (tessrt.lib).
 # Every file placed in deploy/win64/tools (tools, DLLs, and any other files) is
 # packaged unconditionally and installs into the same directory as tessc.exe
@@ -93,10 +93,13 @@ if (-not (Test-Path -LiteralPath $makecab -PathType Leaf)) {
 $profileLower = $Configuration.ToLowerInvariant()
 $targetDir = Join-Path $root ("tessrc/target/$profileLower")
 $tessrcExe = Join-Path $targetDir 'tessrc.exe'
-$tessLinkExe = Join-Path $targetDir 'tess-link.exe'
-$tessResExe = Join-Path $targetDir 'tess-res.exe'
-$tessObjdumpExe = Join-Path $targetDir 'tess-objdump.exe'
+$tessLinkExe = Join-Path $targetDir 'tessrc-link.exe'
+$tessResExe = Join-Path $targetDir 'tessrc-res.exe'
+$tessObjdumpExe = Join-Path $targetDir 'tessrc-objdump.exe'
 $tesscExe = Join-Path $root 'tessc/build/tessc.exe'
+$tesscLinkExe = Join-Path $root 'tessc/build/tessc-link.exe'
+$tesscResExe = Join-Path $root 'tessc/build/tessc-res.exe'
+$tesscObjdumpExe = Join-Path $root 'tessc/build/tessc-objdump.exe'
 
 # Every file in the tools directory is bundled alongside tessc.exe,
 # unconditionally (no extension filter); the tools directory is optional.
@@ -107,9 +110,12 @@ if (Test-Path -LiteralPath $toolsDir -PathType Container) {
     $reservedNames = @{
         'tessrc.exe' = $true
         'tessc.exe' = $true
-        'tess-link.exe' = $true
-        'tess-res.exe' = $true
-        'tess-objdump.exe' = $true
+        'tessrc-link.exe' = $true
+        'tessrc-res.exe' = $true
+        'tessrc-objdump.exe' = $true
+        'tessc-link.exe' = $true
+        'tessc-res.exe' = $true
+        'tessc-objdump.exe' = $true
         'readme.md' = $true
         'readme.zh-cn.md' = $true
         'license' = $true
@@ -144,7 +150,7 @@ if (-not $SkipBuild) {
 
     Write-Host '==> building tessrc (release)'
     & cargo build --manifest-path (Join-Path $root 'tessrc/Cargo.toml') --release --locked `
-        --bin tessrc --bin tess-link --bin tess-res --bin tess-objdump
+        --bin tessrc --bin tessrc-link --bin tessrc-res --bin tessrc-objdump
     if ($LASTEXITCODE -ne 0) {
         Stop-With $LASTEXITCODE "cargo build failed (exit $LASTEXITCODE)"
     }
@@ -163,6 +169,11 @@ if (-not $SkipBuild) {
 
     if (-not (Test-Path -LiteralPath $tesscExe -PathType Leaf)) {
         Stop-With 2 "build did not produce $tesscExe"
+    }
+    foreach ($toolExe in @($tesscLinkExe, $tesscResExe, $tesscObjdumpExe)) {
+        if (-not (Test-Path -LiteralPath $toolExe -PathType Leaf)) {
+            Stop-With 2 "build did not produce $toolExe"
+        }
     }
 
     Write-Host '==> self-checking tessc (no diagnostics)'
@@ -257,9 +268,12 @@ try {
     Write-Host '==> staging package files'
     Copy-Item -LiteralPath $tessrcExe -Destination (Join-Path $filesRoot 'tessrc.exe')
     Copy-Item -LiteralPath $tesscExe -Destination (Join-Path $filesRoot 'tessc.exe')
-    Copy-Item -LiteralPath $tessLinkExe -Destination (Join-Path $filesRoot 'tess-link.exe')
-    Copy-Item -LiteralPath $tessResExe -Destination (Join-Path $filesRoot 'tess-res.exe')
-    Copy-Item -LiteralPath $tessObjdumpExe -Destination (Join-Path $filesRoot 'tess-objdump.exe')
+    Copy-Item -LiteralPath $tessLinkExe -Destination (Join-Path $filesRoot 'tessrc-link.exe')
+    Copy-Item -LiteralPath $tessResExe -Destination (Join-Path $filesRoot 'tessrc-res.exe')
+    Copy-Item -LiteralPath $tessObjdumpExe -Destination (Join-Path $filesRoot 'tessrc-objdump.exe')
+    Copy-Item -LiteralPath $tesscLinkExe -Destination (Join-Path $filesRoot 'tessc-link.exe')
+    Copy-Item -LiteralPath $tesscResExe -Destination (Join-Path $filesRoot 'tessc-res.exe')
+    Copy-Item -LiteralPath $tesscObjdumpExe -Destination (Join-Path $filesRoot 'tessc-objdump.exe')
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination (Join-Path $filesRoot 'README.md')
     Copy-Item -LiteralPath (Join-Path $root 'README.zh-CN.md') -Destination (Join-Path $filesRoot 'README.zh-CN.md')
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $filesRoot 'LICENSE')
@@ -339,7 +353,7 @@ try {
 
         $compName = $null
         if ($dirKey -eq 'INSTALLDIR') {
-            if ($leaf -match '^(tessrc|tessc|tess-link|tess-res|tess-objdump)\.exe$' -or $toolNames.ContainsKey($leaf)) {
+            if ($leaf -match '^(tessrc|tessc|tessrc-link|tessrc-res|tessrc-objdump|tessc-link|tessc-res|tessc-objdump)\.exe$' -or $toolNames.ContainsKey($leaf)) {
                 $compName = 'CompBin'
             } elseif ($leaf -in @('README.md', 'README.zh-CN.md', 'LICENSE')) {
                 $compName = 'CompDocs'
@@ -524,7 +538,7 @@ try {
     Add-MsiRow 'Media' @('DiskId', 'LastSequence', 'DiskPrompt', 'Cabinet', 'VolumeLabel', 'Source') @(1, $files.Count, 'Tess Language Compiler', '#disk1.cab', $null, $null)
 
     # Feature tables
-    Add-MsiRow 'Feature' @('Feature', 'Feature_Parent', 'Title', 'Description', 'Display', 'Level', 'Directory_', 'Attributes') @('Main', $null, 'Tess Language Compiler', 'Tess compiler toolchain (tessrc, tessc, tess-link, tess-res, tess-objdump, extra tools, runtime)', 1, 1, 'INSTALLDIR', 0)
+    Add-MsiRow 'Feature' @('Feature', 'Feature_Parent', 'Title', 'Description', 'Display', 'Level', 'Directory_', 'Attributes') @('Main', $null, 'Tess Language Compiler', 'Tess compiler toolchain (tessrc, tessc, tessrc-link, tessrc-res, tessrc-objdump, tessc-link, tessc-res, tessc-objdump, extra tools, runtime)', 1, 1, 'INSTALLDIR', 0)
     foreach ($compName in $componentDefs.Keys) {
         Add-MsiRow 'FeatureComponents' @('Feature_', 'Component_') @('Main', $compName)
     }
@@ -537,13 +551,13 @@ try {
     # writes to the user environment).
     $envMachine = @(
         @('EnvMRuntimeDir', 'TESS_RUNTIME_DIR', '[INSTALLDIR]runtime'),
-        @('EnvMLink', 'TESS_LINK', '[INSTALLDIR]tess-link.exe'),
+        @('EnvMLink', 'TESS_LINK', '[INSTALLDIR]tessc-link.exe'),
         @('EnvMRuntimeArchive', 'TESS_RUNTIME_ARCHIVE', '[INSTALLDIR]runtime\prebuilt\x86_64-pc-windows-msvc\tessrt.lib'),
         @('EnvMPath', 'PATH', '[~];[INSTALLDIR]')
     )
     $envUser = @(
         @('EnvURuntimeDir', 'TESS_RUNTIME_DIR', '[INSTALLDIR]runtime'),
-        @('EnvULink', 'TESS_LINK', '[INSTALLDIR]tess-link.exe'),
+        @('EnvULink', 'TESS_LINK', '[INSTALLDIR]tessc-link.exe'),
         @('EnvURuntimeArchive', 'TESS_RUNTIME_ARCHIVE', '[INSTALLDIR]runtime\prebuilt\x86_64-pc-windows-msvc\tessrt.lib'),
         @('EnvUPath', 'PATH', '[~];[INSTALLDIR]')
     )

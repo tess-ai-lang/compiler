@@ -26,7 +26,7 @@ tessc="$here/build/tessc"
 if [[ ! -x "$tessc" && -x "$tessc.exe" ]]; then
     tessc="$tessc.exe"
 fi
-# The bootstrap `run` path (M23C) links through the self-hosted `tess-link`
+# The bootstrap `run` path (M23C) links through the self-hosted `tessrc-link`
 # and the prebuilt runtime archive. Resolve both here so this script also works
 # when invoked directly or before the caller exports them. `verify.sh` and
 # `verify.ps1` call this script before their own ABI/ctypes steps, and Windows
@@ -41,7 +41,7 @@ case "$(uname -s 2>/dev/null || echo unknown)" in
         runtime_name="libtessrt.a"
         ;;
 esac
-: "${TESS_LINK:=$root/tessrc/target/debug/tess-link}"
+: "${TESS_LINK:=$root/tessrc/target/debug/tessrc-link}"
 if [[ ! -x "$TESS_LINK" && -x "$TESS_LINK.exe" ]]; then
     TESS_LINK="$TESS_LINK.exe"
 fi

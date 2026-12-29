@@ -1,0 +1,963 @@
+/// Object-file reader (ELF64 / COFF x64) and archive reader, mirroring
+/// `tessrc/src/obj/{mod,elf,coff,archive}.rs`.
+///
+/// The object model is shared by `tessc-objdump` and `tessc-link`. Byte input
+/// is a `[UInt8]` array; section data is copied into `[UInt8]` arrays.
+
+import std::string;
+
+pub const FORMAT_ELF64: Int = 0;
+pub const FORMAT_COFF: Int = 1;
+
+pub const KIND_TEXT: Int = 0;
+pub const KIND_RODATA: Int = 1;
+pub const KIND_DATA: Int = 2;
+pub const KIND_BSS: Int = 3;
+pub const KIND_PDATA: Int = 4;
+pub const KIND_XDATA: Int = 5;
+pub const KIND_EH_FRAME: Int = 6;
+pub const KIND_DEBUG: Int = 7;
+pub const KIND_NOTE_GNU_STACK: Int = 8;
+pub const KIND_RESOURCE: Int = 9;
+
+pub const RELOC_PC32: Int = 0;
+pub const RELOC_PLT32: Int = 1;
+pub const RELOC_ABS64: Int = 2;
+pub const RELOC_ABS32: Int = 3;
+pub const RELOC_ABS32NB: Int = 4;
+pub const RELOC_SECREL: Int = 5;
+
+pub struct ObjSymbol {
+    pub var name: String,
+    pub var has_section: Bool,
+    pub var section: Int,
+    pub var value: Int,
+    pub var size: Int,
+    pub var global: Bool,
+    pub var function: Bool,
+    pub var prologue_size: Int,
+    pub var stack_size: Int,
+}
+
+pub struct ObjReloc {
+    pub var offset: Int,
+    pub var symbol: String,
+    pub var kind: Int,
+    pub var addend: Int,
+}
+
+pub struct ObjSection {
+    pub var name: String,
+    pub var kind: Int,
+    pub var align: Int,
+    pub var data: [UInt8],
+    pub var relocs: [ObjReloc],
+}
+
+pub struct ObjectFile {
+    pub var format: Int,
+    pub var sections: [ObjSection],
+    pub var symbols: [ObjSymbol],
+}
+
+pub struct ArchiveMember {
+    pub var name: String,
+    pub var data: [UInt8],
+}
+
+fn obj_empty_relocs() -> [ObjReloc] {
+    var empty: [ObjReloc] = [];
+    return empty;
+}
+
+fn obj_empty_bytes() -> [UInt8] {
+    var empty: [UInt8] = [];
+    return empty;
+}
+
+pub fn obj_symbol_undefined(name: String) -> ObjSymbol {
+    return ObjSymbol {
+        name: name,
+        has_section: false,
+        section: 0,
+        value: 0,
+        size: 0,
+        global: true,
+        function: false,
+        prologue_size: 0,
+        stack_size: 0,
+    };
+}
+
+pub fn obj_empty_object(format: Int) -> ObjectFile {
+    var sections: [ObjSection] = [];
+    var symbols: [ObjSymbol] = [];
+    return ObjectFile { format: format, sections: sections, symbols: symbols };
+}
+
+pub fn obj_member_new(name: String, data: [UInt8]) -> ArchiveMember {
+    return ArchiveMember { name: name, data: data };
+}
+
+/// Byte slice copy `bytes[start .. start + length]`.
+pub fn obj_slice(bytes: [UInt8], start: Int, length: Int) -> [UInt8] {
+    var out: [UInt8] = [];
+    var i = 0;
+    while (i < length && start + i < bytes.len()) {
+        out.push(bytes[start + i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn obj_bytes_of_text(text: String) -> [UInt8] {
+    var out: [UInt8] = [];
+    var i = 0;
+    while (i < text.len()) {
+        out.push((string::byte_at(text, i) & 255) as UInt8);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn obj_rd_byte(bytes: [UInt8], at: Int) -> Int {
+    if (at < 0 || at >= bytes.len()) {
+        return 0;
+    }
+    return bytes[at] as Int;
+}
+
+fn obj_rd_u16_raw(bytes: [UInt8], at: Int) -> Int {
+    return obj_rd_byte(bytes, at) + obj_rd_byte(bytes, at + 1) * 256;
+}
+
+fn obj_rd_u32_raw(bytes: [UInt8], at: Int) -> Int {
+    let b0 = obj_rd_byte(bytes, at);
+    let b1 = obj_rd_byte(bytes, at + 1);
+    let b2 = obj_rd_byte(bytes, at + 2);
+    let b3 = obj_rd_byte(bytes, at + 3);
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216;
+}
+
+fn obj_rd_u64_raw(bytes: [UInt8], at: Int) -> Int {
+    let lo = obj_rd_u32_raw(bytes, at);
+    var hi = obj_rd_u32_raw(bytes, at + 4);
+    // Interpret as a signed 64-bit value (two's complement) so negative
+    // addends decode without overflow.
+    if (hi >= 2147483648) {
+        hi = hi - 4294967296;
+    }
+    return lo + hi * 4294967296;
+}
+
+fn obj_rd_u16(bytes: [UInt8], at: Int) -> Result<Int, Error> {
+    if (at < 0 || at + 2 > bytes.len()) {
+        return err(Error::new("truncated object at " + at.to_string()));
+    }
+    return ok(obj_rd_u16_raw(bytes, at));
+}
+
+fn obj_rd_u32(bytes: [UInt8], at: Int) -> Result<Int, Error> {
+    if (at < 0 || at + 4 > bytes.len()) {
+        return err(Error::new("truncated object at " + at.to_string()));
+    }
+    return ok(obj_rd_u32_raw(bytes, at));
+}
+
+fn obj_rd_u64(bytes: [UInt8], at: Int) -> Result<Int, Error> {
+    if (at < 0 || at + 8 > bytes.len()) {
+        return err(Error::new("truncated object at " + at.to_string()));
+    }
+    return ok(obj_rd_u64_raw(bytes, at));
+}
+
+/// Copy bytes `[start, end)` into a String (ASCII/UTF-8 byte names).
+pub fn obj_bytes_to_string(bytes: [UInt8], start: Int, end: Int) -> String {
+    var lo = start;
+    if (lo < 0) {
+        lo = 0;
+    }
+    var hi = end;
+    if (hi > bytes.len()) {
+        hi = bytes.len();
+    }
+    if (hi <= lo) {
+        return "";
+    }
+    var out = "";
+    var i = lo;
+    while (i < hi) {
+        out = out + (obj_rd_byte(bytes, i) as Char).to_string();
+        i = i + 1;
+    }
+    return out;
+}
+
+fn obj_cstr_in(bytes: [UInt8], start: Int, end: Int) -> String {
+    var limit = end;
+    if (limit > bytes.len()) {
+        limit = bytes.len();
+    }
+    var i = start;
+    while (i < limit && obj_rd_byte(bytes, i) != 0) {
+        i = i + 1;
+    }
+    return obj_bytes_to_string(bytes, start, i);
+}
+
+fn obj_trim_text(text: String) -> String {
+    return text.trim();
+}
+
+fn obj_parse_decimal(text: String) -> Int {
+    if (text == "") {
+        return -1;
+    }
+    var value = 0;
+    var i = 0;
+    while (i < text.len()) {
+        let byte = string::byte_at(text, i);
+        if (byte < 48 || byte > 57) {
+            return -1;
+        }
+        value = value * 10 + (byte - 48);
+        i = i + 1;
+    }
+    return value;
+}
+
+pub fn obj_hex_pad(value: Int, width: Int) -> String {
+    var digits = "";
+    let alphabet = "0123456789abcdef";
+    var v = value;
+    if (v < 0) {
+        v = 0 - v;
+    }
+    var count = 0;
+    while (count < width || v != 0) {
+        let digit = v % 16;
+        digits = string::byte_slice(alphabet, digit, digit + 1) + digits;
+        v = v / 16;
+        count = count + 1;
+    }
+    return digits;
+}
+
+fn obj_kind_from_name_elf(name: String) -> Int {
+    if (name == ".text") { return KIND_TEXT; }
+    if (name == ".rodata") { return KIND_RODATA; }
+    if (name == ".data") { return KIND_DATA; }
+    if (name == ".bss") { return KIND_BSS; }
+    if (name == ".pdata") { return KIND_PDATA; }
+    if (name == ".xdata") { return KIND_XDATA; }
+    if (name == ".eh_frame") { return KIND_EH_FRAME; }
+    if (name == ".note.GNU-stack") { return KIND_NOTE_GNU_STACK; }
+    if (name == ".rsrc") { return KIND_RESOURCE; }
+    return KIND_DEBUG;
+}
+
+fn obj_kind_from_name_coff(name: String) -> Int {
+    if (name == ".text") { return KIND_TEXT; }
+    if (name == ".data") { return KIND_DATA; }
+    if (name == ".rdata" || name == ".rodata") { return KIND_RODATA; }
+    if (name == ".bss") { return KIND_BSS; }
+    if (name == ".pdata") { return KIND_PDATA; }
+    if (name == ".xdata") { return KIND_XDATA; }
+    if (name == ".eh_frame") { return KIND_EH_FRAME; }
+    if (name == ".rsrc") { return KIND_RESOURCE; }
+    return KIND_DEBUG;
+}
+
+pub fn obj_kind_order(kind: Int) -> Int {
+    return kind;
+}
+
+fn obj_reloc_kind_elf(value: Int) -> Int {
+    if (value == 1) { return RELOC_ABS64; }
+    if (value == 2) { return RELOC_PC32; }
+    if (value == 4) { return RELOC_PLT32; }
+    if (value == 10) { return RELOC_ABS32; }
+    if (value == 11) { return RELOC_SECREL; }
+    return RELOC_ABS32;
+}
+
+fn obj_reloc_kind_coff(value: Int) -> Int {
+    if (value == 1) { return RELOC_ABS64; }
+    if (value == 2) { return RELOC_ABS32; }
+    if (value == 3) { return RELOC_ABS32NB; }
+    if (value == 5) { return RELOC_SECREL; }
+    return RELOC_PLT32;
+}
+
+pub fn obj_reloc_name(format: Int, kind: Int) -> String {
+    if (format == FORMAT_ELF64) {
+        if (kind == RELOC_PC32) { return "R_X86_64_PC32"; }
+        if (kind == RELOC_PLT32) { return "R_X86_64_PLT32"; }
+        if (kind == RELOC_ABS64) { return "R_X86_64_64"; }
+        if (kind == RELOC_SECREL) { return "R_X86_64_32S"; }
+        return "R_X86_64_32";
+    }
+    if (kind == RELOC_ABS64) { return "ADDR64"; }
+    if (kind == RELOC_ABS32) { return "ADDR32"; }
+    if (kind == RELOC_ABS32NB) { return "ADDR32NB"; }
+    if (kind == RELOC_SECREL) { return "SECREL"; }
+    return "REL32";
+}
+
+pub fn obj_symbol_before(left: ObjSymbol, right: ObjSymbol) -> Bool {
+    if (left.global != right.global) {
+        return !left.global;
+    }
+    return left.name < right.name;
+}
+
+fn obj_section_before(left: ObjSection, right: ObjSection) -> Bool {
+    let lo = obj_kind_order(left.kind);
+    let ro = obj_kind_order(right.kind);
+    if (lo != ro) {
+        return lo < ro;
+    }
+    return left.name < right.name;
+}
+
+/// Section indices in canonical writer order (kind order, then name).
+pub fn obj_ordered_sections(object: ObjectFile) -> [Int] {
+    var indices: [Int] = [];
+    var i = 0;
+    while (i < object.sections.len()) {
+        indices.push(i);
+        i = i + 1;
+    }
+    // Deterministic insertion sort.
+    var a = 1;
+    while (a < indices.len()) {
+        let key = indices[a];
+        var b = a - 1;
+        while (b >= 0 && obj_section_before(object.sections[key], object.sections[indices[b]])) {
+            indices[b + 1] = indices[b];
+            b = b - 1;
+        }
+        indices[b + 1] = key;
+        a = a + 1;
+    }
+    return indices;
+}
+
+/// Symbol indices ordered locals-by-name then globals-by-name.
+pub fn obj_ordered_symbols(object: ObjectFile) -> [Int] {
+    var indices: [Int] = [];
+    var i = 0;
+    while (i < object.symbols.len()) {
+        indices.push(i);
+        i = i + 1;
+    }
+    var a = 1;
+    while (a < indices.len()) {
+        let key = indices[a];
+        var b = a - 1;
+        while (b >= 0 && obj_symbol_before(object.symbols[key], object.symbols[indices[b]])) {
+            indices[b + 1] = indices[b];
+            b = b - 1;
+        }
+        indices[b + 1] = key;
+        a = a + 1;
+    }
+    return indices;
+}
+
+struct RawSection {
+    pub var name_offset: Int,
+    pub var sh_type: Int,
+    pub var flags: Int,
+    pub var offset: Int,
+    pub var size: Int,
+    pub var link: Int,
+    pub var info: Int,
+    pub var align: Int,
+}
+
+/// Parse an ELF64 relocatable object.
+pub fn obj_read_elf(bytes: [UInt8]) -> Result<ObjectFile, Error> {
+    if (bytes.len() < 64) {
+        return err(Error::new("truncated ELF header"));
+    }
+    if (obj_rd_byte(bytes, 4) != 2 || obj_rd_byte(bytes, 5) != 1) {
+        return err(Error::new("unsupported ELF class or endianness"));
+    }
+    let machine = obj_rd_u16(bytes, 18)?;
+    if (machine != 62) {
+        return err(Error::new("unsupported ELF machine 0x" + obj_hex_pad(machine, 4)));
+    }
+    let section_offset = obj_rd_u64(bytes, 40)?;
+    let section_size = obj_rd_u16(bytes, 58)?;
+    let section_count = obj_rd_u16(bytes, 60)?;
+    let shstr_index = obj_rd_u16(bytes, 62)?;
+
+    var raw: [RawSection] = [];
+    var index = 0;
+    while (index < section_count) {
+        let base = section_offset + index * section_size;
+        let name_offset = obj_rd_u32(bytes, base)?;
+        let sh_type = obj_rd_u32(bytes, base + 4)?;
+        let flags = obj_rd_u64(bytes, base + 8)?;
+        let offset = obj_rd_u64(bytes, base + 24)?;
+        let size = obj_rd_u64(bytes, base + 32)?;
+        let link = obj_rd_u32(bytes, base + 40)?;
+        let info = obj_rd_u32(bytes, base + 44)?;
+        let align = obj_rd_u64(bytes, base + 48)?;
+        raw.push(RawSection {
+            name_offset: name_offset,
+            sh_type: sh_type,
+            flags: flags,
+            offset: offset,
+            size: size,
+            link: link,
+            info: info,
+            align: align,
+        });
+        index = index + 1;
+    }
+    if (shstr_index < 0 || shstr_index >= raw.len()) {
+        return err(Error::new("missing section name table"));
+    }
+    let shstr = raw[shstr_index];
+    if (shstr.offset < 0 || shstr.offset + shstr.size > bytes.len()) {
+        return err(Error::new("truncated section name table"));
+    }
+    var names: [String] = [];
+    var n = 0;
+    while (n < raw.len()) {
+        names.push(obj_cstr_in(bytes, shstr.offset + raw[n].name_offset,
+            shstr.offset + shstr.size));
+        n = n + 1;
+    }
+
+    var symbols: [ObjSymbol] = [];
+    var sym_names: [String] = [];
+    var sym_index = -1;
+    var s = 0;
+    while (s < raw.len()) {
+        if (raw[s].sh_type == 2 && sym_index < 0) {
+            sym_index = s;
+        }
+        s = s + 1;
+    }
+    if (sym_index >= 0) {
+        let sym_section = raw[sym_index];
+        if (sym_section.link < 0 || sym_section.link >= raw.len()) {
+            return err(Error::new("missing symbol string table"));
+        }
+        let strtab = raw[sym_section.link];
+        if (strtab.offset < 0 || strtab.offset + strtab.size > bytes.len()) {
+            return err(Error::new("missing symbol string table"));
+        }
+        let count = sym_section.size / 24;
+        var k = 0;
+        while (k < count) {
+            let base = sym_section.offset + k * 24;
+            let name_offset = obj_rd_u32(bytes, base)?;
+            if (base + 4 > bytes.len()) {
+                return err(Error::new("truncated symbol"));
+            }
+            let info = obj_rd_byte(bytes, base + 4);
+            let shndx = obj_rd_u16(bytes, base + 6)?;
+            let value = obj_rd_u64(bytes, base + 8)?;
+            let size = obj_rd_u64(bytes, base + 16)?;
+            let name = obj_cstr_in(bytes, strtab.offset + name_offset,
+                strtab.offset + strtab.size);
+            let kind = info & 15;
+            let is_section = kind == 3;
+            sym_names.push(name);
+            if (k == 0 || is_section) {
+                symbols.push(obj_symbol_undefined(""));
+            } else {
+                symbols.push(ObjSymbol {
+                    name: name,
+                    has_section: shndx != 0,
+                    section: shndx - 1,
+                    value: value,
+                    size: size,
+                    global: (info >> 4) == 1,
+                    function: kind == 2,
+                    prologue_size: 0,
+                    stack_size: 0,
+                });
+            }
+            k = k + 1;
+        }
+    }
+
+    var header_to_object: [Int] = [];
+    var h = 0;
+    while (h < raw.len()) {
+        header_to_object.push(0 - 1);
+        h = h + 1;
+    }
+    var sections: [ObjSection] = [];
+    var ri = 0;
+    while (ri < raw.len()) {
+        let section = raw[ri];
+        let skip = ri == 0 || section.sh_type == 2 || section.sh_type == 3
+            || section.sh_type == 4;
+        if (!skip) {
+            let kind = obj_kind_from_name_elf(names[ri]);
+            var align = section.align;
+            if (align < 1) {
+                align = 1;
+            }
+            var data: [UInt8] = [];
+            if (section.sh_type == 8) {
+                var z = 0;
+                while (z < section.size) {
+                    data.push(0 as UInt8);
+                    z = z + 1;
+                }
+            } else {
+                if (section.offset < 0 || section.offset + section.size > bytes.len()) {
+                    return err(Error::new("truncated section " + names[ri]));
+                }
+                data = obj_slice(bytes, section.offset, section.size);
+            }
+            let position = sections.len();
+            sections.push(ObjSection {
+                name: names[ri],
+                kind: kind,
+                align: align,
+                data: data,
+                relocs: obj_empty_relocs(),
+            });
+            header_to_object[ri] = position;
+        }
+        ri = ri + 1;
+    }
+
+    var rj = 0;
+    while (rj < raw.len()) {
+        let section = raw[rj];
+        if (section.sh_type == 4 && section.info >= 0 && section.info < header_to_object.len()) {
+            let target = header_to_object[section.info];
+            if (target >= 0) {
+                let count = section.size / 24;
+                var e = 0;
+                while (e < count) {
+                    let base = section.offset + e * 24;
+                    let offset = obj_rd_u64(bytes, base)?;
+                    let info = obj_rd_u64(bytes, base + 8)?;
+                    let addend = obj_rd_u64(bytes, base + 16)?;
+                    let symbol_index = info >> 32;
+                    let kind = obj_reloc_kind_elf(info & 4294967295);
+                    var symbol = "";
+                    if (symbol_index >= 0 && symbol_index < sym_names.len()) {
+                        symbol = sym_names[symbol_index];
+                    }
+                    var sec = sections[target];
+                    sec.relocs.push(ObjReloc {
+                        offset: offset,
+                        symbol: symbol,
+                        kind: kind,
+                        addend: addend,
+                    });
+                    sections[target] = sec;
+                    e = e + 1;
+                }
+            }
+        }
+        rj = rj + 1;
+    }
+
+    var filtered: [ObjSymbol] = [];
+    var f = 0;
+    while (f < symbols.len()) {
+        var symbol = symbols[f];
+        var raw_name = "";
+        if (f < sym_names.len()) {
+            raw_name = sym_names[f];
+        }
+        if (symbol.name == "" && raw_name != "") {
+            symbol.name = raw_name;
+        }
+        if (symbol.name != "") {
+            if (symbol.has_section) {
+                let original = symbol.section + 1;
+                if (original >= 0 && original < header_to_object.len()
+                    && header_to_object[original] >= 0) {
+                    symbol.section = header_to_object[original];
+                } else {
+                    symbol.has_section = false;
+                    symbol.section = 0;
+                }
+            }
+            filtered.push(symbol);
+        }
+        f = f + 1;
+    }
+    return ok(ObjectFile { format: FORMAT_ELF64, sections: sections, symbols: filtered });
+}
+
+struct CoffRelocMeta {
+    pub var pointer: Int,
+    pub var count: Int,
+    pub var overflow: Bool,
+}
+
+/// Parse a COFF x64 relocatable object.
+pub fn obj_read_coff(bytes: [UInt8]) -> Result<ObjectFile, Error> {
+    if (bytes.len() < 20) {
+        return err(Error::new("truncated COFF header"));
+    }
+    let machine = obj_rd_u16(bytes, 0)?;
+    if (machine != 34404) {
+        return err(Error::new("unsupported COFF machine 0x" + obj_hex_pad(machine, 4)));
+    }
+    let section_count = obj_rd_u16(bytes, 2)?;
+    let symbol_pointer = obj_rd_u32(bytes, 8)?;
+    let symbol_count = obj_rd_u32(bytes, 12)?;
+
+    let strtab_start = symbol_pointer + symbol_count * 18;
+    var strtab_size = 4;
+    if (strtab_start + 4 <= bytes.len()) {
+        strtab_size = obj_rd_u32_raw(bytes, strtab_start);
+    }
+    var strtab_end = strtab_start + strtab_size;
+    if (strtab_end > bytes.len()) {
+        strtab_end = bytes.len();
+    }
+    if (strtab_end < strtab_start) {
+        strtab_end = strtab_start;
+    }
+    let strtab_len = strtab_end - strtab_start;
+
+    var object_sections: [ObjSection] = [];
+    var raw_meta: [CoffRelocMeta] = [];
+    var index = 0;
+    while (index < section_count) {
+        let base = 20 + index * 40;
+        if (base + 40 > bytes.len()) {
+            return err(Error::new("truncated section header " + index.to_string()));
+        }
+        var name = "";
+        if (obj_rd_byte(bytes, base) == 47) {
+            // `/decimal` long section name.
+            var text = obj_bytes_to_string(bytes, base + 1, base + 8);
+            text = text.trim();
+            let offset = obj_parse_decimal(text);
+            if (offset < 0) {
+                return err(Error::new("invalid COFF long section name `" + text + "`"));
+            }
+            if (offset < strtab_len) {
+                name = obj_cstr_in(bytes, strtab_start + offset, strtab_end);
+            } else {
+                return err(Error::new("COFF long section name `" + text + "` is out of range"));
+            }
+        } else {
+            var end = base;
+            while (end < base + 8 && obj_rd_byte(bytes, end) != 0) {
+                end = end + 1;
+            }
+            name = obj_bytes_to_string(bytes, base, end);
+        }
+        let size = obj_rd_u32(bytes, base + 16)?;
+        let data_pointer = obj_rd_u32(bytes, base + 20)?;
+        let reloc_pointer = obj_rd_u32(bytes, base + 24)?;
+        let reloc_count = obj_rd_u16(bytes, base + 32)?;
+        let characteristics = obj_rd_u32(bytes, base + 36)?;
+        let overflow = (characteristics & 16777216) != 0;
+        if (data_pointer < 0 || data_pointer + size > bytes.len()) {
+            return err(Error::new("truncated section " + name));
+        }
+        let data = obj_slice(bytes, data_pointer, size);
+        let kind = obj_kind_from_name_coff(name);
+        var align = 1;
+        let align_field = (characteristics >> 20) & 15;
+        if (align_field >= 1 && align_field <= 13) {
+            align = 1 << (align_field - 1);
+        }
+        object_sections.push(ObjSection {
+            name: name,
+            kind: kind,
+            align: align,
+            data: data,
+            relocs: obj_empty_relocs(),
+        });
+        raw_meta.push(CoffRelocMeta {
+            pointer: reloc_pointer,
+            count: reloc_count,
+            overflow: overflow,
+        });
+        index = index + 1;
+    }
+
+    var symbols: [ObjSymbol] = [];
+    var raw_names: [String] = [];
+    var si = 0;
+    while (si < symbol_count) {
+        let base = symbol_pointer + si * 18;
+        if (base + 18 > bytes.len()) {
+            return err(Error::new("truncated symbol"));
+        }
+        var name = "";
+        if (obj_rd_byte(bytes, base) == 0 && obj_rd_byte(bytes, base + 1) == 0
+            && obj_rd_byte(bytes, base + 2) == 0 && obj_rd_byte(bytes, base + 3) == 0) {
+            let offset = obj_rd_u32(bytes, base + 4)?;
+            if (offset < strtab_len) {
+                name = obj_cstr_in(bytes, strtab_start + offset, strtab_end);
+            } else {
+                return err(Error::new("COFF long symbol name offset "
+                    + offset.to_string() + " is out of range"));
+            }
+        } else {
+            var end = base;
+            while (end < base + 8 && obj_rd_byte(bytes, end) != 0) {
+                end = end + 1;
+            }
+            name = obj_bytes_to_string(bytes, base, end);
+        }
+        let value = obj_rd_u32(bytes, base + 8)?;
+        let section_number = obj_rd_u16_raw(bytes, base + 12);
+        let symbol_type = obj_rd_u16_raw(bytes, base + 14);
+        let storage_class = obj_rd_byte(bytes, base + 16);
+        let aux = obj_rd_byte(bytes, base + 17);
+        var signed_section = section_number;
+        if (section_number >= 32768) {
+            signed_section = section_number - 65536;
+        }
+        raw_names.push(name);
+        symbols.push(ObjSymbol {
+            name: name,
+            has_section: signed_section > 0,
+            section: signed_section - 1,
+            value: value,
+            size: 0,
+            global: storage_class == 2,
+            function: symbol_type == 32,
+            prologue_size: 0,
+            stack_size: 0,
+        });
+        var aux_i = 0;
+        while (aux_i < aux) {
+            raw_names.push("");
+            symbols.push(obj_symbol_undefined(""));
+            aux_i = aux_i + 1;
+        }
+        si = si + 1;
+    }
+
+    var section_index = 0;
+    while (section_index < raw_meta.len()) {
+        let meta = raw_meta[section_index];
+        var start = meta.pointer;
+        var real_count = meta.count;
+        if (meta.overflow) {
+            let total = obj_rd_u32(bytes, meta.pointer)?;
+            start = meta.pointer + 10;
+            real_count = total - 1;
+            if (real_count < 0) {
+                real_count = 0;
+            }
+        }
+        var entry = 0;
+        while (entry < real_count) {
+            let base = start + entry * 10;
+            let offset = obj_rd_u32(bytes, base)?;
+            let symbol_index = obj_rd_u32(bytes, base + 4)?;
+            let kind = obj_reloc_kind_coff(obj_rd_u16(bytes, base + 8)?);
+            var symbol = "";
+            if (symbol_index >= 0 && symbol_index < raw_names.len()) {
+                symbol = raw_names[symbol_index];
+            }
+            var sec = object_sections[section_index];
+            sec.relocs.push(ObjReloc {
+                offset: offset,
+                symbol: symbol,
+                kind: kind,
+                addend: 0,
+            });
+            object_sections[section_index] = sec;
+            entry = entry + 1;
+        }
+        section_index = section_index + 1;
+    }
+
+    var filtered: [ObjSymbol] = [];
+    var f = 0;
+    while (f < symbols.len()) {
+        var symbol = symbols[f];
+        var raw_name = "";
+        if (f < raw_names.len()) {
+            raw_name = raw_names[f];
+        }
+        if (symbol.name == "" && raw_name != "") {
+            symbol.name = raw_name;
+        }
+        if (symbol.name != "") {
+            filtered.push(symbol);
+        }
+        f = f + 1;
+    }
+    return ok(ObjectFile {
+        format: FORMAT_COFF,
+        sections: object_sections,
+        symbols: filtered,
+    });
+}
+
+/// Detect ELF64 / COFF x64 by magic and parse the object.
+pub fn obj_parse(bytes: [UInt8]) -> Result<ObjectFile, Error> {
+    if (bytes.len() >= 4 && obj_rd_byte(bytes, 0) == 127 && obj_rd_byte(bytes, 1) == 69
+        && obj_rd_byte(bytes, 2) == 76 && obj_rd_byte(bytes, 3) == 70) {
+        return obj_read_elf(bytes);
+    }
+    if (bytes.len() >= 2 && obj_rd_u16_raw(bytes, 0) == 34404) {
+        return obj_read_coff(bytes);
+    }
+    return err(Error::new("unrecognized object file format"));
+}
+
+pub fn obj_format_name(format: Int) -> String {
+    if (format == FORMAT_ELF64) {
+        return "elf64-x86-64";
+    }
+    return "coff-x86-64";
+}
+
+fn obj_cstr_local(bytes: [UInt8], offset: Int) -> String {
+    return obj_cstr_in(bytes, offset, bytes.len());
+}
+
+struct ArRawMember {
+    pub var name: String,
+    pub var data: [UInt8],
+}
+
+/// Read a System V/GNU `ar` archive (the subset `tessrc-link` needs).
+pub fn obj_read_archive(bytes: [UInt8]) -> Result<[ArchiveMember], Error> {
+    if (bytes.len() < 8 || obj_rd_byte(bytes, 0) != 33 || obj_rd_byte(bytes, 1) != 60
+        || obj_rd_byte(bytes, 2) != 97 || obj_rd_byte(bytes, 3) != 114
+        || obj_rd_byte(bytes, 4) != 99 || obj_rd_byte(bytes, 5) != 104
+        || obj_rd_byte(bytes, 6) != 62 || obj_rd_byte(bytes, 7) != 10) {
+        return err(Error::new("not an ar archive (missing `!<arch>` magic)"));
+    }
+    var members: [ArchiveMember] = [];
+    var offset = 8;
+    while (offset < bytes.len()) {
+        let header_end = offset + 60;
+        if (header_end > bytes.len()) {
+            return err(Error::new("truncated archive member header at " + offset.to_string()));
+        }
+        if (obj_rd_byte(bytes, offset + 58) != 96 || obj_rd_byte(bytes, offset + 59) != 10) {
+            return err(Error::new("invalid archive member terminator at " + offset.to_string()));
+        }
+        let raw_name = obj_bytes_to_string(bytes, offset, offset + 16).trim();
+        let size_text = obj_bytes_to_string(bytes, offset + 48, offset + 58).trim();
+        let size = obj_parse_decimal(size_text);
+        if (size < 0) {
+            return err(Error::new("invalid archive member size `" + size_text + "` at "
+                + offset.to_string()));
+        }
+        let data_start = header_end;
+        let data_end = data_start + size;
+        if (data_end > bytes.len()) {
+            return err(Error::new("truncated archive member `" + raw_name + "` at "
+                + offset.to_string()));
+        }
+        if (raw_name != "/" && raw_name != "//" && raw_name != "") {
+            var name = raw_name;
+            while (name.ends_with("/")) {
+                name = string::byte_slice(name, 0, name.len() - 1);
+            }
+            members.push(ArchiveMember {
+                name: name,
+                data: obj_slice(bytes, data_start, size),
+            });
+        }
+        offset = data_end + (size % 2);
+    }
+    return ok(members);
+}
+
+/// Read a COFF/GNU archive, resolving `/offset` long names from `//`.
+pub fn obj_read_coff_archive(bytes: [UInt8]) -> Result<[ArchiveMember], Error> {
+    if (bytes.len() < 8 || obj_rd_byte(bytes, 0) != 33 || obj_rd_byte(bytes, 1) != 60
+        || obj_rd_byte(bytes, 2) != 97 || obj_rd_byte(bytes, 3) != 114
+        || obj_rd_byte(bytes, 4) != 99 || obj_rd_byte(bytes, 5) != 104
+        || obj_rd_byte(bytes, 6) != 62 || obj_rd_byte(bytes, 7) != 10) {
+        return err(Error::new("not an ar archive (missing `!<arch>` magic)"));
+    }
+    var raw_members: [ArRawMember] = [];
+    var longnames: [UInt8] = [];
+    var has_longnames = false;
+    var offset = 8;
+    while (offset < bytes.len()) {
+        let header_end = offset + 60;
+        if (header_end > bytes.len()) {
+            return err(Error::new("truncated archive member header at " + offset.to_string()));
+        }
+        if (obj_rd_byte(bytes, offset + 58) != 96 || obj_rd_byte(bytes, offset + 59) != 10) {
+            return err(Error::new("invalid archive member terminator at " + offset.to_string()));
+        }
+        let raw_name = obj_bytes_to_string(bytes, offset, offset + 16).trim();
+        let size_text = obj_bytes_to_string(bytes, offset + 48, offset + 58).trim();
+        let size = obj_parse_decimal(size_text);
+        if (size < 0) {
+            return err(Error::new("invalid archive member size `" + size_text + "` at "
+                + offset.to_string()));
+        }
+        let data_start = header_end;
+        let data_end = data_start + size;
+        if (data_end > bytes.len()) {
+            return err(Error::new("truncated archive member `" + raw_name + "` at "
+                + offset.to_string()));
+        }
+        let data = obj_slice(bytes, data_start, size);
+        if (raw_name == "//") {
+            longnames = data;
+            has_longnames = true;
+        } else if (raw_name != "/" && raw_name != "") {
+            raw_members.push(ArRawMember { name: raw_name, data: data });
+        }
+        offset = data_end + (size % 2);
+    }
+    var members: [ArchiveMember] = [];
+    var i = 0;
+    while (i < raw_members.len()) {
+        let raw_name = raw_members[i].name;
+        let data = raw_members[i].data;
+        var name = raw_name;
+        if (raw_name.starts_with("/")) {
+            let offset_text = string::byte_slice(raw_name, 1, raw_name.len());
+            let long_offset = obj_parse_decimal(offset_text);
+            if (long_offset < 0) {
+                return err(Error::new("invalid archive long-name reference `" + raw_name + "`"));
+            }
+            if (!has_longnames) {
+                return err(Error::new("archive references `//` but has no long-name table"));
+            }
+            if (long_offset >= longnames.len()) {
+                return err(Error::new("archive long-name offset " + long_offset.to_string()
+                    + " is out of range"));
+            }
+            name = obj_cstr_local(longnames, long_offset);
+        } else {
+            while (name.ends_with("/")) {
+                name = string::byte_slice(name, 0, name.len() - 1);
+            }
+        }
+        if (name != "") {
+            members.push(ArchiveMember { name: name, data: data });
+        }
+        i = i + 1;
+    }
+    return ok(members);
+}
+
+/// Find a symbol by name; returns the index or -1.
+pub fn obj_find_symbol(object: ObjectFile, name: String) -> Int {
+    var i = 0;
+    while (i < object.symbols.len()) {
+        if (object.symbols[i].name == name) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}

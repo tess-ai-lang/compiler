@@ -409,7 +409,7 @@ fn bootstrap_and_reference_tlb_are_identical() {
         .output()
         .expect("reference plugin build");
     assert!(ref_build.status.success(), "reference build failed");
-    let linker = env!("CARGO_BIN_EXE_tess-link");
+    let linker = env!("CARGO_BIN_EXE_tessrc-link");
     let boot_build = Command::new(compiler)
         .args(["build", "--manifest", "tess.toml", "host/src/main.tess"])
         .current_dir(&boot_dir)

@@ -1,6 +1,6 @@
 //! v0.6.4 cross-compilation stage A+B tests.
 //!
-//! The reference compiler (`tessrc`/`tess-link`) and the bootstrap compiler
+//! The reference compiler (`tessrc`/`tessrc-link`) and the bootstrap compiler
 //! (`tessc`) select the output target from `--target` (default: host) instead
 //! of host-only `cfg!` checks. Both x86-64 targets ship with their own runtime
 //! and object format, so either host can produce ELF64 (`x86_64-unknown-linux-gnu`)
@@ -170,12 +170,12 @@ fn unknown_target_fails_closed_for_build_build_runtime_and_link() {
     assert!(stderr.contains("E4020"), "{stderr}");
     assert!(!archive.exists());
 
-    let link = Command::new(env!("CARGO_BIN_EXE_tess-link"))
+    let link = Command::new(env!("CARGO_BIN_EXE_tessrc-link"))
         .args(["--target", "aarch64-apple-darwin", "-o"])
         .arg(dir.join("linked"))
         .arg(dir.join("missing.o"))
         .output()
-        .expect("run tess-link");
+        .expect("run tessrc-link");
     let (code, _, stderr) = output_text(&link);
     assert_eq!(code, 2, "unknown link target must exit 2: {stderr}");
     assert!(stderr.contains("E4020"), "{stderr}");
@@ -427,7 +427,7 @@ fn bootstrap_cross_matches_reference_and_targets_listing() {
     let cross = other_target();
     let dir = temp_dir("bootstrap-cross");
     let runtime = cross_runtime_tree(&dir);
-    let linker = env!("CARGO_BIN_EXE_tess-link");
+    let linker = env!("CARGO_BIN_EXE_tessrc-link");
 
     // Targets listing parity.
     let ref_targets = output_text(&tessrc().arg("targets").output().expect("tessrc targets"));

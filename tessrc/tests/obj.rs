@@ -1,7 +1,7 @@
-//! v0.5 M20 tests: self-hosted assembler, ELF64/COFF writers, `tess-objdump`.
+//! v0.5 M20 tests: self-hosted assembler, ELF64/COFF writers, `tessrc-objdump`.
 //!
 //! The GNU assembler/objcopy are used only as instruction-encoding oracles
-//! for one test; linking and running use the self-hosted `tess-link` and
+//! for one test; linking and running use the self-hosted `tessrc-link` and
 //! runtime archive (v0.5 M24 removed the `cc` path).
 
 use std::fs;
@@ -17,7 +17,7 @@ fn tessrc() -> Command {
 }
 
 fn objdump() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_tess-objdump"))
+    Command::new(env!("CARGO_BIN_EXE_tessrc-objdump"))
 }
 
 fn fixture(relative: &str) -> PathBuf {
@@ -206,7 +206,7 @@ fn objdump_reads_elf_and_reports_symbols_and_relocations() {
     let output = objdump()
         .arg(&object_path)
         .output()
-        .expect("run tess-objdump");
+        .expect("run tessrc-objdump");
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(

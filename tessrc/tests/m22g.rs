@@ -1,7 +1,7 @@
 //! M22G integration tests: self-hosted Linux cdylib code generation.
 //!
 //! Builds the `math` / `point` cdylib fixtures through the MIR backend and
-//! `tess-link --shared`, then loads the resulting `.so` from a Python ctypes
+//! `tessrc-link --shared`, then loads the resulting `.so` from a Python ctypes
 //! probe (v0.5 M24 removed the C consumer). The no-C-compiler baseline is
 //! therefore gone; Python is skipped explicitly when unavailable.
 

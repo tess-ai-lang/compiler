@@ -1,4 +1,4 @@
-//! `tess-link` — self-hosted ELF64/PE32+ linker (v0.5 M22A/M22B/M22F/M22J/M22K/M22L).
+//! `tessrc-link` — self-hosted ELF64/PE32+ linker (v0.5 M22A/M22B/M22F/M22J/M22K/M22L).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -10,7 +10,7 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
-            eprintln!("tess-link: error: {message}");
+            eprintln!("tessrc-link: error: {message}");
             ExitCode::from(2)
         }
     }
@@ -111,7 +111,7 @@ fn run(args: &[String]) -> Result<u8, String> {
 
     if options.inputs.is_empty() {
         return Err(
-            "no input files (usage: tess-link [options] <object-or-archive>...)".to_string(),
+            "no input files (usage: tessrc-link [options] <object-or-archive>...)".to_string(),
         );
     }
     if options.output.as_os_str().is_empty() {
@@ -147,10 +147,10 @@ fn parse_import_from(spec: &str) -> Result<link::ImportAllow, String> {
 
 fn print_help() {
     println!(
-        "tess-link — Tess self-hosted ELF64/PE32+ linker (v0.5 M22A/M22B/M22F/M22J/M22K/M22L)
+        "tessrc-link — Tess self-hosted ELF64/PE32+ linker (v0.5 M22A/M22B/M22F/M22J/M22K/M22L)
 
          Usage:
-           tess-link [-o <output>] [--entry <symbol>] [--target <triple>]
+           tessrc-link [-o <output>] [--entry <symbol>] [--target <triple>]
                      [--shared] [--export <symbol>]... [--print-map] <object-or-archive>...
 
          Options:

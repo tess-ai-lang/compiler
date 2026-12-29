@@ -107,7 +107,7 @@ fn run(exe: &Path, args: &[&std::ffi::OsStr]) -> (i32, String, String) {
     // built for this test binary (v0.5 M24).
     let output = Command::new(exe)
         .args(args)
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
         .output()
         .expect("run bootstrap frontend");
@@ -158,7 +158,7 @@ fn bootstrap_test_concurrent_suites_do_not_collide() {
         Command::new(exe)
             .arg("test")
             .arg(source)
-            .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+            .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
             .env("TESS_RUNTIME_ARCHIVE", runtime_archive())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -420,7 +420,7 @@ fn build_fixture(compiler: &Path, relative: &str, label: &str) -> PathBuf {
         .arg("-o")
         .arg(&target)
         .arg(fixture(relative))
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive());
     let output = command
         .output()

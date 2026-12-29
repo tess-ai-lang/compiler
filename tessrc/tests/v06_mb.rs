@@ -294,7 +294,7 @@ fn bootstrap_emits_and_compiles_mb_identically() {
     let boot_dir = dir.join("boot");
     fs::create_dir_all(&ref_dir).expect("ref dir");
     fs::create_dir_all(&boot_dir).expect("boot dir");
-    let linker = env!("CARGO_BIN_EXE_tess-link");
+    let linker = env!("CARGO_BIN_EXE_tessrc-link");
     let runtime = runtime_dir();
 
     let ref_out = tessrc()

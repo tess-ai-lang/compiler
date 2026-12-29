@@ -3,7 +3,7 @@
 //! Both formats share one intermediate representation: an [`ObjectFile`] holds
 //! ordered sections, a symbol list and per-section relocations. The assembler
 //! produces this representation; the writers encode it deterministically. The
-//! readers exist for `tess-objdump` and for tests that use the system linker as
+//! readers exist for `tessrc-objdump` and for tests that use the system linker as
 //! an oracle.
 
 pub mod archive;
@@ -38,7 +38,7 @@ impl ObjectFormat {
         }
     }
 
-    /// Human readable name used by `tess-objdump`.
+    /// Human readable name used by `tessrc-objdump`.
     pub fn name(self) -> &'static str {
         match self {
             ObjectFormat::Elf64 => "elf64-x86-64",

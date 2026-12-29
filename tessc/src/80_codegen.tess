@@ -2,7 +2,7 @@
 ///
 /// The M7 textual LLVM IR emitter that used to live in this file was removed
 /// in v0.5 M24: bootstrap code generation now goes through `100_mir.tess` →
-/// `110_lower.tess` → `130_asm.tess` → `150_obj.tess` and `tess-link`.
+/// `110_lower.tess` → `130_asm.tess` → `150_obj.tess` and `tessrc-link`.
 /// Only the symbols still referenced by `90_main.tess` remain here.
 
 /// One compiler-generated extern: canonical Tess name -> C bridge symbol.

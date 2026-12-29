@@ -1,7 +1,7 @@
 //! M22H integration tests: self-hosted plugin bridge code generation.
 //!
 //! Dynamic and static plugin hosts are built through MIR + the self-hosted
-//! assembler and `tess-link` with `PATH`, `TESS_AS` and `TESS_CC` poisoned, so
+//! assembler and `tessrc-link` with `PATH`, `TESS_AS` and `TESS_CC` poisoned, so
 //! any fallback to GNU `as`, a system C compiler or the removed generated C
 //! bridge fails loudly. The fixtures come from the M12A/M12B suites.
 

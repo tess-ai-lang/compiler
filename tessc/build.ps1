@@ -53,7 +53,7 @@ if ($outDir) {
 
 # Compile the program icon and VERSIONINFO resource with the self-hosted
 # `tessrc res` (v0.5 M22L) and forward the COFF `.rsrc` object to the build.
-# `tess-res` resolves the icon path against the current directory first, so
+# `tessrc-res` resolves the icon path against the current directory first, so
 # run from `tessc/` where `../design/icon/tess.ico` resolves. The
 # self-hosted linker rejects raw `--link-arg` (`E4020`); resource objects
 # travel through the supported `--link-object` input instead (M24).
@@ -104,3 +104,17 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 Write-Host "built $out"
+
+# Tess language implementations of the companion tools.
+foreach ($tool in @(
+    @('tessc-objdump', 'src/91_objdump.tess'),
+    @('tessc-link', 'src/92_link.tess'),
+    @('tessc-res', 'src/93_res.tess')
+)) {
+    $toolOut = Join-Path $here ("build/" + $tool[0] + ".exe")
+    & $tessrcPath build -o $toolOut (Join-Path $here $tool[1])
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+    Write-Host "built $toolOut"
+}

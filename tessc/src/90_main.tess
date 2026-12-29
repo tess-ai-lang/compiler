@@ -1301,7 +1301,7 @@ pub fn build_file(
     if (no_link) {
         return true;
     }
-    // M23C default path: self-hosted object writer + `tess-link` + runtime.
+    // M23C default path: self-hosted object writer + `tessc-link` + runtime.
     if (!fs::exists(path)) {
         eprintln("tessc: path not found: " + path);
         return false;
@@ -1334,7 +1334,7 @@ pub fn build_file(
     return true;
 }
 
-/// M23C: locate the `tess-link` driver (env `TESS_LINK`, else `tess-link` on
+/// M23C: locate the linker driver (env `TESS_LINK`, else `tessc-link` on
 /// `PATH`) and the runtime archive (`TESS_RUNTIME_ARCHIVE`, else the
 /// `runtime/prebuilt/<triple>` tree relative to the working directory).
 pub fn find_tess_link_path() -> String {
@@ -1342,7 +1342,7 @@ pub fn find_tess_link_path() -> String {
     if (configured != "") {
         return configured;
     }
-    return "tess-link";
+    return "tessc-link";
 }
 
 pub fn runtime_archive_name() -> String {
@@ -1381,7 +1381,7 @@ pub fn find_runtime_archive(triple: String) -> String {
     return "";
 }
 
-/// M23C: link a self-hosted object with `tess-link` and the runtime archive
+/// M23C: link a self-hosted object with the linker (`tessc-link`) and the runtime archive
 /// for the selected target (v0.6.4: `--target <triple>` is forwarded so the
 /// linker chooses the ELF or PE output path from the target, not the host).
 pub fn link_with_tess_link(
@@ -1423,7 +1423,7 @@ pub fn link_with_tess_link(
             return true;
         }
         case err(error) => {
-            eprintln(format("tessc: cannot run tess-link `{}`: {}", linker, error.message));
+            eprintln(format("tessc: cannot run linker `{}`: {}", linker, error.message));
             return false;
         }
     }
@@ -5720,7 +5720,7 @@ pub fn abi_object_ext() -> String {
     return "o";
 }
 
-/// M23D: link a self-hosted cdylib object with `tess-link --shared`, the
+/// M23D: link a self-hosted cdylib object with `tessrc-link --shared`, the
 /// runtime archive and the fixed `tess_abi_*` export list (M22G).
 pub fn link_shared_with_tess_link(obj_path: String, lib_path: String,
     allow_imports: [ExternImportBind]) -> Bool {
@@ -5763,7 +5763,7 @@ pub fn link_shared_with_tess_link(obj_path: String, lib_path: String,
             return true;
         }
         case err(error) => {
-            eprintln(format("tessc: cannot run tess-link `{}`: {}", linker, error.message));
+            eprintln(format("tessc: cannot run linker `{}`: {}", linker, error.message));
             return false;
         }
     }
@@ -5773,7 +5773,7 @@ pub fn link_shared_with_tess_link(obj_path: String, lib_path: String,
 /// M23D second slice: `build --lib` through the self-hosted MIR backend.
 /// Every export becomes a C ABI wrapper (mirroring `tessrc/src/cdylib.rs`),
 /// the module is assembled with the self-hosted encoder and linked with
-/// `tess-link --shared`. No `.ll`, no generated C and no clang.
+/// `tessrc-link --shared`. No `.ll`, no generated C and no clang.
 pub fn abi_build_command(
     manifest_path: String,
     output: String,

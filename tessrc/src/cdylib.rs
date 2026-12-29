@@ -6,7 +6,7 @@
 //! ```text
 //! typed AST -> MIR (internal functions) + MIR C ABI wrappers
 //!           -> self-hosted assembler -> ELF64 object
-//!           -> tess-link --shared + libtessrt.a -> .so
+//!           -> tessrc-link --shared + libtessrt.a -> .so
 //! ```
 //!
 //! Each export becomes a `TessStatus` wrapper that mirrors the v0.3 generated C
@@ -21,7 +21,7 @@
 //! Win64 C ABI (16-byte views are passed by reference, so the wrapper takes a
 //! single view pointer and loads `{data,len}`), and the panic boundary uses
 //! the CRT-free `setjmp`/`longjmp` from `runtime/platform/windows/ffi_guard.s`.
-//! The object is COFF and `tess-link --shared` emits a PE32+ DLL.
+//! The object is COFF and `tessrc-link --shared` emits a PE32+ DLL.
 //!
 //! Debug info and the plugin bridge remain on the M22 migration list and fail
 //! explicitly.
@@ -368,7 +368,7 @@ pub(crate) fn build_shared_from_mir_with_asm(
             .collect(),
     };
     let result = crate::link::link(&link_options)
-        .map_err(|message| BuildError::Message(format!("tess-link: error: {message}")));
+        .map_err(|message| BuildError::Message(format!("tessrc-link: error: {message}")));
     let _ = fs::remove_dir_all(&temp_dir);
     result?;
     Ok(output_abs)

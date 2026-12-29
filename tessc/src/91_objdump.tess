@@ -1,0 +1,124 @@
+/// `tessc-objdump` — read ELF64/COFF x64 objects without binutils, the Tess
+/// language implementation mirroring `tessrc/src/bin/tessrc-objdump.rs`.
+
+import "160_objread.tess" as objr;
+import std::cli;
+import std::fs;
+
+fn objdump_usage() -> Unit {
+    eprintln("usage: tessc-objdump <object-file>");
+    return;
+}
+
+fn objdump_hex(value: Int) -> String {
+    return objr::obj_hex_pad(value, 1);
+}
+
+fn objdump_signed(value: Int) -> String {
+    if (value < 0) {
+        return "-" + objdump_hex(0 - value);
+    }
+    return "+" + value.to_string();
+}
+
+fn objdump_dump(path: String, bytes: [UInt8]) -> Result<Unit, Error> {
+    let object = objr::obj_parse(bytes)?;
+    print("file " + path + "\n");
+    print("format " + objr::obj_format_name(object.format) + "\n");
+
+    print("sections:\n");
+    let ordered = objr::obj_ordered_sections(object);
+    var i = 0;
+    while (i < ordered.len()) {
+        let section = object.sections[ordered[i]];
+        print("  " + section.name + " size=" + section.data.len().to_string()
+            + " align=" + section.align.to_string() + "\n");
+        i = i + 1;
+    }
+
+    print("symbols:\n");
+    let symbols = objr::obj_ordered_symbols(object);
+    i = 0;
+    while (i < symbols.len()) {
+        let symbol = object.symbols[symbols[i]];
+        var binding = "local";
+        if (symbol.global) {
+            binding = "global";
+        }
+        var kind = "undef";
+        var section_name = "UND";
+        if (symbol.function) {
+            kind = "func";
+        } else if (symbol.has_section) {
+            kind = "object";
+        }
+        if (symbol.has_section && symbol.section >= 0
+            && symbol.section < object.sections.len()) {
+            section_name = object.sections[symbol.section].name;
+        }
+        print("  " + binding + " " + kind + " 0x" + objdump_hex(symbol.value)
+            + " " + section_name + " " + symbol.name + "\n");
+        i = i + 1;
+    }
+
+    print("relocations:\n");
+    i = 0;
+    while (i < ordered.len()) {
+        let section = object.sections[ordered[i]];
+        var r = 0;
+        while (r < section.relocs.len()) {
+            let reloc = section.relocs[r];
+            print("  " + section.name + "+0x" + objdump_hex(reloc.offset) + " "
+                + objr::obj_reloc_name(object.format, reloc.kind) + " "
+                + reloc.symbol + " " + objdump_signed(reloc.addend) + "\n");
+            r = r + 1;
+        }
+        i = i + 1;
+    }
+    return ok(());
+}
+
+fn objdump_run(path: String) -> Result<Unit, Error> {
+    var raw = "";
+    match (fs::read_text(path)) {
+        case ok(text) => { raw = text; }
+        case err(error) => {
+            return err(Error::new("cannot read " + path + ": " + error.message));
+        }
+    }
+    let bytes = objr::obj_bytes_of_text(raw);
+    return objdump_dump(path, bytes);
+}
+
+pub fn main() -> Unit {
+    let args = cli::args();
+    var path = "";
+    var have_path = false;
+    var extra = false;
+    var i = 1;
+    while (i < args.len()) {
+        if (!have_path) {
+            path = args[i];
+            have_path = true;
+        } else {
+            extra = true;
+        }
+        i = i + 1;
+    }
+    if (!have_path || extra) {
+        objdump_usage();
+        cli::exit(2);
+        return;
+    }
+    match (objdump_run(path)) {
+        case ok(_) => {
+            cli::exit(0);
+            return;
+        }
+        case err(error) => {
+            eprintln("tessc-objdump: error: " + error.message);
+            cli::exit(2);
+            return;
+        }
+    }
+}

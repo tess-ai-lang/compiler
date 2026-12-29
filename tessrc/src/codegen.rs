@@ -3,7 +3,7 @@
 //! The pipeline is:
 //!
 //! ```text
-//! typed AST -> MIR (lower) -> x86-64 assembly -> self-hosted assembler/`tess-link`
+//! typed AST -> MIR (lower) -> x86-64 assembly -> self-hosted assembler/`tessrc-link`
 //! ```
 //!
 //! No LLVM component is used: the assembly emitter lives in [`crate::backend`].
@@ -20,7 +20,7 @@
 //! constructs that the M18 MIR lowering supports can be built and run;
 //! `tessrc test` lowers test blocks to `tess_test_<n>` and emits a dispatch
 //! wrapper (M22C). Since M22G cdylib builds are produced by [`crate::cdylib`]
-//! with the self-hosted assembler and `tess-link --shared`; M22H generates the
+//! with the self-hosted assembler and `tessrc-link --shared`; M22H generates the
 //! plugin bridge in [`crate::bridge`]. Windows targets still fail with
 //! explicit errors instead of falling back to any other backend.
 
@@ -484,7 +484,7 @@ pub fn generate_library_ir(
 /// Build a Linux x86-64 cdylib from the manifest's export contract (M22G).
 ///
 /// The generated C ABI wrappers, `tess_abi_version` and `tess_abi_info` are
-/// produced by [`crate::cdylib`] and linked with `tess-link --shared` against
+/// produced by [`crate::cdylib`] and linked with `tessrc-link --shared` against
 /// `libtessrt.a`; no clang/LLVM/`as`/`cc` is invoked. `source_path` is kept for
 /// call-site compatibility (diagnostics use [`CodegenOptions::source_file`]).
 #[allow(clippy::too_many_arguments)]
@@ -650,7 +650,7 @@ fn self_hosted_link(
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let temp_dir = std::env::temp_dir().join(format!("tess-link-{}-{stamp}", std::process::id()));
+    let temp_dir = std::env::temp_dir().join(format!("tessrc-link-{}-{stamp}", std::process::id()));
     fs::create_dir_all(&temp_dir).map_err(|err| {
         BuildError::Message(format!("cannot create {}: {err}", temp_dir.display()))
     })?;
@@ -695,7 +695,7 @@ fn self_hosted_link(
             .collect(),
     };
     let result = crate::link::link(&link_options)
-        .map_err(|message| BuildError::Message(format!("tess-link: error: {message}")));
+        .map_err(|message| BuildError::Message(format!("tessrc-link: error: {message}")));
     let _ = fs::remove_dir_all(&temp_dir);
     result?;
     Ok(output_abs)

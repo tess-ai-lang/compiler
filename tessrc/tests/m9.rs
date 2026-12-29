@@ -53,7 +53,7 @@ fn runtime_archive() -> PathBuf {
 /// Point the bootstrap's self-hosted link step at the built tools.
 fn bootstrap_env(command: &mut Command) {
     command
-        .env("TESS_LINK", env!("CARGO_BIN_EXE_tess-link"))
+        .env("TESS_LINK", env!("CARGO_BIN_EXE_tessrc-link"))
         .env("TESS_RUNTIME_ARCHIVE", runtime_archive());
 }
 

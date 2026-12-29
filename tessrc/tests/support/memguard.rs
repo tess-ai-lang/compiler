@@ -201,7 +201,7 @@ mod platform {
             let child = command.spawn()?;
             // Assign after spawn: the compiler allocates its first large
             // buffers well after process start, so the cap still covers the
-            // heavy phases and every descendant (`tess-link`).
+            // heavy phases and every descendant (`tessrc-link`).
             if configured {
                 AssignProcessToJobObject(job, child.as_raw_handle() as *mut c_void);
             }

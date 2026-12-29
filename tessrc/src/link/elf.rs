@@ -1,4 +1,4 @@
-//! ELF64 executable writer for `tess-link` (v0.5 M22A/M22B).
+//! ELF64 executable writer for `tessrc-link` (v0.5 M22A/M22B).
 //!
 //! Static images are non-PIE `ET_EXEC` with page-aligned `PT_LOAD` segments and
 //! a single `PT_GNU_STACK` (read/write, non-executable); no interpreter or
