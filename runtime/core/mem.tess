@@ -40,6 +40,33 @@ fn rt_align_page(value: Int) -> Int {
     return ((value + 4095) / 4096) * 4096;
 }
 
+/// Map `size` bytes whose base address is 64 KiB aligned so `tess_free` can
+/// inspect the 64 KiB page header of every pointer without touching an
+/// unmapped page. Windows VirtualAlloc already returns 64 KiB aligned memory;
+/// Linux mmap only guarantees 4 KiB alignment, so an unaligned mapping is
+/// released and re-mapped with 64 KiB of slack, then trimmed on both sides.
+fn rt_mmap_aligned(size: Int) -> Int {
+    let raw: Int = __tess_rt_mmap(size);
+    if (raw <= 0) {
+        return raw;
+    }
+    let rem: Int = raw % 65536;
+    if (rem == 0) {
+        return raw;
+    }
+    __tess_rt_munmap(raw, size);
+    let over: Int = __tess_rt_mmap(size + 65536);
+    if (over <= 0) {
+        return over;
+    }
+    let over_rem: Int = over % 65536;
+    let base: Int = over + (65536 - over_rem);
+    __tess_rt_munmap(over, base - over);
+    let end: Int = over + size + 65536;
+    __tess_rt_munmap(base + size, end - (base + size));
+    return base;
+}
+
 fn rt_load(address: Int) -> Int {
     var value: Int = 0;
     unsafe {
@@ -139,15 +166,11 @@ fn rt_slab_new_page(idx: Int) -> Int {
     let pool_addr: Int = state + 336;
     var page: Int = rt_load(pool_addr);
     if (page == 0) {
-        let raw: Int = __tess_rt_mmap(1114112);
+        let raw: Int = rt_mmap_aligned(1114112);
         if (raw <= 0) {
             return 0;
         }
-        var base: Int = raw;
-        let rem: Int = base % 65536;
-        if (rem != 0) {
-            base = base + (65536 - rem);
-        }
+        let base: Int = raw;
         var p: Int = base + 65536;
         let last: Int = base + 1048576 - 65536;
         while (p < last) {
@@ -277,7 +300,7 @@ pub fn tess_alloc(size: Int) -> Int {
     // Large requests get a dedicated mapping and are munmap'd on free.
     if (need > 65536) {
         let total: Int = rt_align_page(need);
-        let base: Int = __tess_rt_mmap(total);
+        let base: Int = rt_mmap_aligned(total);
         if (base <= 0) {
             return 0;
         }
@@ -310,7 +333,7 @@ pub fn tess_alloc(size: Int) -> Int {
     }
 
     // Grow the heap by one 64 KiB mapping, then retry the first fit.
-    let chunk: Int = __tess_rt_mmap(65536);
+    let chunk: Int = rt_mmap_aligned(65536);
     if (chunk <= 0) {
         return 0;
     }
