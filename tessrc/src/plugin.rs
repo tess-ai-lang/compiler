@@ -166,6 +166,21 @@ pub fn dynamic_dependency_static_error(
     }
 }
 
+/// Effective `ignore-os` for one declared plugin: plugin-level `ignore-os`
+/// or global `[build] ignore-os` (v0.6.28).
+pub fn plugin_ignore_os(manifest: &Manifest, alias: &str) -> bool {
+    let global = manifest
+        .build
+        .as_ref()
+        .map(|build| build.ignore_os)
+        .unwrap_or(false);
+    let local = manifest
+        .plugins
+        .iter()
+        .any(|plugin| plugin.alias == alias && plugin.ignore_os);
+    global || local
+}
+
 /// One plugin after manifest + contract validation.
 #[derive(Debug, Clone)]
 pub struct PluginSpec {
@@ -185,6 +200,8 @@ pub struct PluginSpec {
     pub sha256: Option<String>,
     /// Per-plugin output directory for the generated `.dll`/`.so` (v0.6.10).
     pub output: Option<String>,
+    /// Skip target-OS validation for this plugin's `.tlb` / MIR (v0.6.28).
+    pub ignore_os: bool,
     /// Host `[package] version` used in `<alias>.<version>.<ext>` (v0.6.10).
     pub library_version: String,
     /// Static plugin source unit id, filled in after the module graph loads.
@@ -292,7 +309,9 @@ pub fn load_plugins(
                             );
                             failed = true;
                         }
-                        if archive.meta.target != target_triple() {
+                        if archive.meta.target != target_triple()
+                            && !plugin_ignore_os(manifest, &plugin.alias)
+                        {
                             error(
                                 "E9007",
                                 format!(
@@ -463,6 +482,7 @@ pub fn load_plugins(
                     .as_ref()
                     .and_then(|build| build.plugin_output.clone())
             }),
+            ignore_os: plugin_ignore_os(manifest, &plugin.alias),
             library_version: manifest
                 .package_version
                 .clone()

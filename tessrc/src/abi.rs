@@ -575,6 +575,8 @@ pub struct PluginSection {
     /// Compile-time export mode of a dependent plugin (`static`/`dynamic`,
     /// v0.6.11). Required when building a plugin library that depends on it.
     pub export: Option<String>,
+    /// Skip target-OS validation for this plugin's `.tlb` (v0.6.28).
+    pub ignore_os: bool,
     pub span: Span,
 }
 
@@ -599,6 +601,9 @@ pub struct BuildSection {
     /// Files copied to the output directory after a successful build
     /// (v0.6.23).
     pub copy: Vec<CopyEntry>,
+    /// Default for `[plugins.<alias>] ignore-os`: skip target-OS validation
+    /// for every declared plugin (v0.6.28).
+    pub ignore_os: bool,
     pub span: Span,
 }
 
@@ -797,7 +802,7 @@ pub fn parse_manifest(source: &str, file: &str) -> (Option<Manifest>, Vec<AbiDia
         for entry in &build.entries {
             if !matches!(
                 entry.key.as_str(),
-                "plugin-mode" | "plugin-output" | "plugin-dirs" | "copy"
+                "plugin-mode" | "plugin-output" | "plugin-dirs" | "copy" | "ignore-os"
             ) {
                 diagnostics.push(AbiDiagnostic::source(
                     Diagnostic::error(
@@ -810,6 +815,24 @@ pub fn parse_manifest(source: &str, file: &str) -> (Option<Manifest>, Vec<AbiDia
                 ));
             }
         }
+        let ignore_os = match raw_entry(build, "ignore-os") {
+            Some(entry) => match &entry.value {
+                TomlValue::Bool(value) => *value,
+                _ => {
+                    diagnostics.push(AbiDiagnostic::source(
+                        Diagnostic::error(
+                            "E9004",
+                            "`[build] ignore-os` must be `true` or `false`",
+                            entry.span,
+                        ),
+                        file,
+                        source,
+                    ));
+                    false
+                }
+            },
+            None => false,
+        };
         let plugin_mode = string_entry(build, "plugin-mode");
         if let Some(mode) = &plugin_mode {
             if mode != "dynamic" && mode != "static" {
@@ -1013,6 +1036,7 @@ pub fn parse_manifest(source: &str, file: &str) -> (Option<Manifest>, Vec<AbiDia
             plugin_output,
             plugin_dirs,
             copy,
+            ignore_os,
             span: build.span,
         });
     }
@@ -1024,7 +1048,14 @@ pub fn parse_manifest(source: &str, file: &str) -> (Option<Manifest>, Vec<AbiDia
                 for entry in &table.entries {
                     if !matches!(
                         entry.key.as_str(),
-                        "abi" | "source" | "tlb" | "mode" | "sha256" | "output" | "export"
+                        "abi"
+                            | "source"
+                            | "tlb"
+                            | "mode"
+                            | "sha256"
+                            | "output"
+                            | "export"
+                            | "ignore-os"
                     ) {
                         diagnostics.push(AbiDiagnostic::source(
                             Diagnostic::error(
@@ -1113,6 +1144,26 @@ pub fn parse_manifest(source: &str, file: &str) -> (Option<Manifest>, Vec<AbiDia
                         ));
                     }
                 }
+                let ignore_os = match raw_entry(table, "ignore-os") {
+                    Some(entry) => match &entry.value {
+                        TomlValue::Bool(value) => *value,
+                        _ => {
+                            diagnostics.push(AbiDiagnostic::source(
+                                Diagnostic::error(
+                                    "E9004",
+                                    format!(
+                                        "plugin `{alias}` `ignore-os` must be `true` or `false`"
+                                    ),
+                                    entry.span,
+                                ),
+                                file,
+                                source,
+                            ));
+                            false
+                        }
+                    },
+                    None => false,
+                };
                 manifest.plugins.push(PluginSection {
                     alias: alias.to_string(),
                     abi: string_entry(table, "abi"),
@@ -1122,6 +1173,7 @@ pub fn parse_manifest(source: &str, file: &str) -> (Option<Manifest>, Vec<AbiDia
                     mode: string_entry(table, "mode"),
                     output: output_path,
                     export,
+                    ignore_os,
                     span: table.span,
                 });
             } else {

@@ -1185,6 +1185,7 @@ fn derived_plugin_spec(
         lib_path,
         sha256: None,
         output: manifest_plugin_output(manifest, alias),
+        ignore_os: crate::plugin::plugin_ignore_os(manifest, alias),
         library_version: plugin_version(manifest),
         static_unit: None,
         api_key: crate::plugin::api_key(alias),
