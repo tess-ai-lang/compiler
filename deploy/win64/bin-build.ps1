@@ -49,6 +49,73 @@ function Assert-File([string]$Path, [string]$What) {
     }
 }
 
+# Per-step timing records (name, raw command, elapsed seconds).
+$script:Timings = New-Object System.Collections.Generic.List[object]
+
+# Quote an argument for display when it is empty or contains whitespace/quotes.
+function Format-Arg([string]$Arg) {
+    if ($Arg.Length -eq 0) { return '""' }
+    if ($Arg -match '[\s"]') {
+        return '"' + ($Arg -replace '"', '\"') + '"'
+    }
+    return $Arg
+}
+
+# Run one external tool invocation: print its raw command line, time it, and
+# stop on a non-zero exit code. WorkingDirectory is restored afterwards.
+function Invoke-Step {
+    param(
+        [string]$Name,
+        [string]$Exe,
+        [string[]]$Arguments,
+        [string]$FailureMessage,
+        [string]$WorkingDirectory
+    )
+    $rawArgs = @($Arguments | ForEach-Object { Format-Arg $_ })
+    $raw = Format-Arg $Exe
+    if ($rawArgs.Count -gt 0) {
+        $raw = $raw + ' ' + ($rawArgs -join ' ')
+    }
+    Write-Host ("==> step: {0}" -f $Name)
+    if ($WorkingDirectory) {
+        Write-Host ("    cwd: {0}" -f $WorkingDirectory)
+    }
+    Write-Host ("    raw: {0}" -f $raw)
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    if ($WorkingDirectory) {
+        Push-Location -LiteralPath $WorkingDirectory
+        try {
+            & $Exe @Arguments
+        } finally {
+            Pop-Location
+        }
+    } else {
+        & $Exe @Arguments
+    }
+    $code = $LASTEXITCODE
+    $watch.Stop()
+    $seconds = $watch.Elapsed.TotalSeconds
+    $script:Timings.Add([PSCustomObject]@{
+        Name = $Name
+        Seconds = $seconds
+        Raw = $raw
+    })
+    Write-Host ("    time: {0:N2}s (exit {1})" -f $seconds, $code)
+    if ($code -ne 0) {
+        Stop-With $code ($FailureMessage -f $code)
+    }
+}
+
+function Write-TimingSummary {
+    Write-Host '==> step timings'
+    $sum = 0.0
+    foreach ($item in $script:Timings) {
+        $sum += $item.Seconds
+        Write-Host ("  {0,-34} {1,8:N2}s" -f $item.Name, $item.Seconds)
+    }
+    Write-Host ("  {0,-34} {1,8:N2}s" -f 'TOTAL (steps)', $sum)
+}
+
 # Mirror tessc::extern_imports_from_program: collect top-level
 # `extern ["library"] fn name(...)` declarations from the tessc module graph
 # and turn them into tessrc-link --allow-import / --allow-import-from arguments.
@@ -140,6 +207,7 @@ New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 # older) Tess environment variables leak into any of the builds below.
 $env:TESS_RUNTIME_DIR = $runtimeDir
 $env:TESS_RUNTIME_ARCHIVE = $runtimeArchive
+$scriptWatch = [System.Diagnostics.Stopwatch]::StartNew()
 
 try {
     # ----------------------------------------------------------------
@@ -153,10 +221,8 @@ try {
     Write-Host "==> building tessrc (cargo, $Configuration, tessrc $version)"
     $cargoArgs = @('build', '--manifest-path', $cargoToml, '--locked') + $cargoProfileArgs +
         @('--bin', 'tessrc', '--bin', 'tessrc-link', '--bin', 'tessrc-res', '--bin', 'tessrc-objdump')
-    & $cargo.Source @cargoArgs
-    if ($LASTEXITCODE -ne 0) {
-        Stop-With $LASTEXITCODE "cargo build failed (exit $LASTEXITCODE)"
-    }
+    Invoke-Step -Name 'cargo build tessrc*' -Exe $cargo.Source -Arguments $cargoArgs `
+        -FailureMessage 'cargo build failed (exit {0})'
 
     foreach ($bin in @($tessrcExe, $tessLinkExe, $tessResExe, $tessObjdumpExe)) {
         Assert-File $bin 'cargo build output'
@@ -171,24 +237,17 @@ try {
     $rccDir = Join-Path $workDir 'tessrcc'
     New-Item -ItemType Directory -Force -Path $rccDir | Out-Null
     $rccResObj = Join-Path $rccDir 'tessrcc-res.obj'
-    Push-Location -LiteralPath $tesscDir
-    try {
-        # tessrc-res resolves the ICON path against the current directory, so run
-        # from tessc/ where ../design/icon/tess.ico resolves.
-        & $tessResExe -o $rccResObj 'resources/tess.rc'
-        if ($LASTEXITCODE -ne 0) {
-            Stop-With $LASTEXITCODE "tessrc-res failed (exit $LASTEXITCODE)"
-        }
-    } finally {
-        Pop-Location
-    }
+    # tessrc-res resolves the ICON path against the current directory, so run
+    # from tessc/ where ../design/icon/tess.ico resolves.
+    Invoke-Step -Name 'tessrcc resource (tessrc-res)' -Exe $tessResExe `
+        -Arguments @('-o', $rccResObj, 'resources/tess.rc') `
+        -WorkingDirectory $tesscDir -FailureMessage 'tessrc-res failed (exit {0})'
     Assert-File $rccResObj 'resource compilation output'
 
     $rccExe = Join-Path $rccDir 'tessrcc.exe'
-    & $tessrcExe build -o $rccExe --link-object $rccResObj $tesscEntry
-    if ($LASTEXITCODE -ne 0) {
-        Stop-With $LASTEXITCODE "tessrc build of tessc failed (exit $LASTEXITCODE)"
-    }
+    Invoke-Step -Name 'tessrcc.exe (tessrc build)' -Exe $tessrcExe `
+        -Arguments @('build', '-o', $rccExe, '--link-object', $rccResObj, $tesscEntry) `
+        -FailureMessage 'tessrc build of tessc failed (exit {0})'
     Assert-File $rccExe 'tessrc build output'
 
     foreach ($tool in @(
@@ -197,18 +256,16 @@ try {
         @('tessrcc-res', 'src/93_res.tess')
     )) {
         $toolOut = Join-Path $rccDir ($tool[0] + '.exe')
-        & $tessrcExe build -o $toolOut (Join-Path $tesscDir $tool[1])
-        if ($LASTEXITCODE -ne 0) {
-            Stop-With $LASTEXITCODE "tessrc build of $($tool[0]) failed (exit $LASTEXITCODE)"
-        }
+        Invoke-Step -Name ($tool[0] + '.exe (tessrc build)') -Exe $tessrcExe `
+            -Arguments @('build', '-o', $toolOut, (Join-Path $tesscDir $tool[1])) `
+            -FailureMessage ("tessrc build of {0} failed (exit {{0}})" -f $tool[0])
         Assert-File $toolOut "tessrc build of $($tool[0])"
     }
 
     Write-Host '==> self-checking tessrcc (no diagnostics)'
-    & $rccExe --diag-digest $tesscEntry
-    if ($LASTEXITCODE -ne 0) {
-        Stop-With 2 "tessrcc self-check failed (exit $LASTEXITCODE)"
-    }
+    Invoke-Step -Name 'tessrcc self-check (--diag-digest)' -Exe $rccExe `
+        -Arguments @('--diag-digest', $tesscEntry) `
+        -FailureMessage 'tessrcc self-check failed (exit {0})'
     Write-Host 'self-check: no diagnostics'
 
     foreach ($name in @('tessrcc.exe', 'tessrcc-link.exe', 'tessrcc-res.exe', 'tessrcc-objdump.exe')) {
@@ -226,32 +283,23 @@ try {
     $cDir = Join-Path $workDir 'tessc'
     New-Item -ItemType Directory -Force -Path $cDir | Out-Null
     $cResObj = Join-Path $cDir 'tessc-res.obj'
-    Push-Location -LiteralPath $tesscDir
-    try {
-        & $tessResExe -o $cResObj 'resources/tess.rc'
-        if ($LASTEXITCODE -ne 0) {
-            Stop-With $LASTEXITCODE "tessrc-res failed (exit $LASTEXITCODE)"
-        }
-    } finally {
-        Pop-Location
-    }
+    Invoke-Step -Name 'tessc resource (tessrc-res)' -Exe $tessResExe `
+        -Arguments @('-o', $cResObj, 'resources/tess.rc') `
+        -WorkingDirectory $tesscDir -FailureMessage 'tessrc-res failed (exit {0})'
     Assert-File $cResObj 'resource compilation output'
 
     $cExe = Join-Path $cDir 'tessc.exe'
-    & $rccExe build --emit-obj --no-link -o $cExe $tesscEntry
-    if ($LASTEXITCODE -ne 0) {
-        Stop-With $LASTEXITCODE "tessrcc build failed (exit $LASTEXITCODE)"
-    }
+    Invoke-Step -Name 'tessc.exe (tessrcc build)' -Exe $rccExe `
+        -Arguments @('build', '--emit-obj', '--no-link', '-o', $cExe, $tesscEntry) `
+        -FailureMessage 'tessrcc build failed (exit {0})'
     $cObj = Join-Path $cDir 'tessc.obj'
     Assert-File $cObj 'tessrcc build object'
 
     $allowImportArgs = @(Get-ExternImportArgs (Join-Path $tesscDir 'src'))
     $linkArgs = @('-o', $cExe, '--target', 'x86_64-pc-windows-msvc') + $allowImportArgs +
         @($cObj, $cResObj, $runtimeArchive)
-    & $tessLinkExe @linkArgs
-    if ($LASTEXITCODE -ne 0) {
-        Stop-With $LASTEXITCODE "tessrc-link failed (exit $LASTEXITCODE)"
-    }
+    Invoke-Step -Name 'tessc.exe link (tessrc-link)' -Exe $tessLinkExe `
+        -Arguments $linkArgs -FailureMessage 'tessrc-link failed (exit {0})'
     if (Test-Path -LiteralPath $cObj -PathType Leaf) {
         Remove-Item -LiteralPath $cObj -Force
     }
@@ -263,10 +311,9 @@ try {
         @('tessc-res', 'src/93_res.tess')
     )) {
         $toolOut = Join-Path $cDir ($tool[0] + '.exe')
-        & $cExe build -o $toolOut (Join-Path $tesscDir $tool[1])
-        if ($LASTEXITCODE -ne 0) {
-            Stop-With $LASTEXITCODE "tessc build of $($tool[0]) failed (exit $LASTEXITCODE)"
-        }
+        Invoke-Step -Name ($tool[0] + '.exe (tessc build)') -Exe $cExe `
+            -Arguments @('build', '-o', $toolOut, (Join-Path $tesscDir $tool[1])) `
+            -FailureMessage ("tessc build of {0} failed (exit {{0}})" -f $tool[0])
         Assert-File $toolOut "tessc build of $($tool[0])"
     }
 
@@ -289,31 +336,22 @@ try {
     $tDir = Join-Path $workDir 'tessct'
     New-Item -ItemType Directory -Force -Path $tDir | Out-Null
     $tResObj = Join-Path $tDir 'tessct-res.obj'
-    Push-Location -LiteralPath $tesscDir
-    try {
-        & $cResExe -o $tResObj 'resources/tess.rc'
-        if ($LASTEXITCODE -ne 0) {
-            Stop-With $LASTEXITCODE "tessc-res failed (exit $LASTEXITCODE)"
-        }
-    } finally {
-        Pop-Location
-    }
+    Invoke-Step -Name 'tessct resource (tessc-res)' -Exe $cResExe `
+        -Arguments @('-o', $tResObj, 'resources/tess.rc') `
+        -WorkingDirectory $tesscDir -FailureMessage 'tessc-res failed (exit {0})'
     Assert-File $tResObj 'resource compilation output'
 
     $tExe = Join-Path $tDir 'tessct.exe'
-    & $cExe build --emit-obj --no-link -o $tExe $tesscEntry
-    if ($LASTEXITCODE -ne 0) {
-        Stop-With $LASTEXITCODE "tessc build failed (exit $LASTEXITCODE)"
-    }
+    Invoke-Step -Name 'tessct.exe (tessc build)' -Exe $cExe `
+        -Arguments @('build', '--emit-obj', '--no-link', '-o', $tExe, $tesscEntry) `
+        -FailureMessage 'tessc build failed (exit {0})'
     $tObj = Join-Path $tDir 'tessct.obj'
     Assert-File $tObj 'tessc build object'
 
     $tLinkArgs = @('-o', $tExe, '--target', 'x86_64-pc-windows-msvc') + $allowImportArgs +
         @($tObj, $tResObj, $runtimeArchive)
-    & $cLinkExe @tLinkArgs
-    if ($LASTEXITCODE -ne 0) {
-        Stop-With $LASTEXITCODE "tessc-link failed (exit $LASTEXITCODE)"
-    }
+    Invoke-Step -Name 'tessct.exe link (tessc-link)' -Exe $cLinkExe `
+        -Arguments $tLinkArgs -FailureMessage 'tessc-link failed (exit {0})'
     if (Test-Path -LiteralPath $tObj -PathType Leaf) {
         Remove-Item -LiteralPath $tObj -Force
     }
@@ -325,10 +363,9 @@ try {
         @('tessct-res', 'src/93_res.tess')
     )) {
         $toolOut = Join-Path $tDir ($tool[0] + '.exe')
-        & $cExe build -o $toolOut (Join-Path $tesscDir $tool[1])
-        if ($LASTEXITCODE -ne 0) {
-            Stop-With $LASTEXITCODE "tessc build of $($tool[0]) failed (exit $LASTEXITCODE)"
-        }
+        Invoke-Step -Name ($tool[0] + '.exe (tessc build)') -Exe $cExe `
+            -Arguments @('build', '-o', $toolOut, (Join-Path $tesscDir $tool[1])) `
+            -FailureMessage ("tessc build of {0} failed (exit {{0}})" -f $tool[0])
         Assert-File $toolOut "tessc build of $($tool[0])"
     }
 
@@ -339,6 +376,10 @@ try {
     # ----------------------------------------------------------------
     # Final verification
     # ----------------------------------------------------------------
+    $scriptWatch.Stop()
+    Write-TimingSummary
+    Write-Host ("==> total wall time: {0:N2}s" -f $scriptWatch.Elapsed.TotalSeconds)
+
     $expected = @(
         'tessrc.exe', 'tessrc-link.exe', 'tessrc-res.exe', 'tessrc-objdump.exe',
         'tessrcc.exe', 'tessrcc-link.exe', 'tessrcc-res.exe', 'tessrcc-objdump.exe',
