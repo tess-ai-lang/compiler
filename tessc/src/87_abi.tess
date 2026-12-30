@@ -47,6 +47,7 @@ pub struct AbiPlugin {
     pub var mode: String,
     pub var output: String,
     pub var export: String,
+    pub var ignore_os: Bool,
     pub var line: Int,
 }
 
@@ -71,6 +72,7 @@ pub struct AbiManifest {
     pub var plugin_output: String,
     pub var plugin_dirs: [String],
     pub var copy_items: [AbiCopyItem],
+    pub var ignore_os: Bool,
     pub var has_build: Bool,
 }
 
@@ -590,6 +592,7 @@ pub fn abi_parse_manifest(text: String, diags: &var [tok::Diagnostic]) -> AbiMan
     var plugin_output = "";
     var plugin_dirs: [String] = [];
     var copy_items: [AbiCopyItem] = [];
+    var build_ignore_os = false;
     var has_build = false;
     t = 0;
     while (t < tables.len()) {
@@ -603,12 +606,26 @@ pub fn abi_parse_manifest(text: String, diags: &var [tok::Diagnostic]) -> AbiMan
     while (bk < entries.len()) {
         if (entries[bk].table == "build") {
             let k = entries[bk].key;
-            if (k != "plugin-mode" && k != "plugin-output" && k != "plugin-dirs" && k != "copy") {
+            if (k != "plugin-mode" && k != "plugin-output" && k != "plugin-dirs"
+                && k != "copy" && k != "ignore-os") {
                 diags.push(abi_error("E9004", "unknown key `" + k + "` in `[build]`",
                     entries[bk].line, entries[bk].col));
             }
         }
         bk = bk + 1;
+    }
+    // v0.6.28: `[build] ignore-os` skips target-OS validation for every
+    // declared plugin (mirrors Rust `BuildSection::ignore_os`).
+    match (abi_find_entry(entries, "build", "ignore-os")) {
+        case some(e) => {
+            if (e.value == "true") {
+                build_ignore_os = true;
+            } else if (e.value != "false") {
+                diags.push(abi_error("E9004",
+                    "`[build] ignore-os` must be `true` or `false`", e.line, e.col));
+            }
+        }
+        case none => {}
     }
     match (abi_find_entry(entries, "build", "plugin-mode")) {
         case some(e) => { plugin_mode = abi_unquote(e.value); }
@@ -664,6 +681,7 @@ pub fn abi_parse_manifest(text: String, diags: &var [tok::Diagnostic]) -> AbiMan
                 mode: "",
                 output: "",
                 export: "",
+                ignore_os: false,
                 line: table_lines[t],
             });
         }
@@ -679,7 +697,7 @@ pub fn abi_parse_manifest(text: String, diags: &var [tok::Diagnostic]) -> AbiMan
             if (entries[ek].table == table_name) {
                 let k = entries[ek].key;
                 if (k != "abi" && k != "source" && k != "tlb" && k != "sha256"
-                    && k != "mode" && k != "output" && k != "export") {
+                    && k != "mode" && k != "output" && k != "export" && k != "ignore-os") {
                     diags.push(abi_error("E9004",
                         "unknown key `" + k + "` in `[" + table_name + "]`",
                         entries[ek].line, entries[ek].col));
@@ -732,6 +750,20 @@ pub fn abi_parse_manifest(text: String, diags: &var [tok::Diagnostic]) -> AbiMan
                             "plugin `" + plugins[t].alias + "` `export` must be `static` or `dynamic`, found `"
                                 + plugins[t].export + "`", e.line, e.col));
                     }
+                }
+            }
+            case none => {}
+        }
+        // v0.6.28: per-plugin `ignore-os` skips target-OS validation for this
+        // plugin's `.tlb` (mirrors Rust `PluginSection::ignore_os`).
+        match (abi_find_entry(entries, table_name, "ignore-os")) {
+            case some(e) => {
+                if (e.value == "true") {
+                    plugins[t].ignore_os = true;
+                } else if (e.value != "false") {
+                    diags.push(abi_error("E9004",
+                        "plugin `" + plugins[t].alias
+                            + "` `ignore-os` must be `true` or `false`", e.line, e.col));
                 }
             }
             case none => {}
@@ -795,8 +827,26 @@ pub fn abi_parse_manifest(text: String, diags: &var [tok::Diagnostic]) -> AbiMan
         plugin_output: plugin_output,
         plugin_dirs: plugin_dirs,
         copy_items: copy_items,
+        ignore_os: build_ignore_os,
         has_build: has_build,
     };
+}
+
+/// v0.6.28: effective `ignore-os` for one declared plugin: plugin-level
+/// `ignore-os` or global `[build] ignore-os` (mirrors Rust
+/// `plugin::plugin_ignore_os`).
+pub fn abi_plugin_ignore_os(manifest: AbiManifest, alias: String) -> Bool {
+    if (manifest.ignore_os) {
+        return true;
+    }
+    var i = 0;
+    while (i < manifest.plugins.len()) {
+        if (manifest.plugins[i].alias == alias && manifest.plugins[i].ignore_os) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
 }
 
 /// Parse a `plugin-dirs = ["a", "b"]` TOML string array (v0.6.21). Mirrors

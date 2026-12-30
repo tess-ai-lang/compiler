@@ -231,12 +231,14 @@ plugin-mode = "dynamic"            # CLI `--plugin-mode` 可覆盖
 plugin-output = "out/plugins"      # v0.6.10：可选，插件 dll/so 全局输出目录
 plugin-dirs = ["../shared/plugins"] # v0.6.21：可选，外部插件目录清单，按顺序优先查找
 copy = [{ from = "assets/data.txt", to = "data/data.txt" }] # v0.6.23：可选，构建产物生成后按清单复制文件到输出目录
+ignore-os = true                   # v0.6.28：可选，跳过所有已声明插件的目标 OS 校验
 
 [plugins.math]
 abi = "dist/math/math.tessabi.json"  # 两种模式均必需（引用 tlb 时可省略）
 source = "plugins/math/src/math.tess" # static 必需；dynamic 可用于自动构建
 tlb = "dist/math/math.tlb"            # v0.6.7：dynamic 只引用 `.tlb` 专用库
 output = "out/math"                   # v0.6.10：可选，按插件覆盖输出目录
+ignore-os = true                     # v0.6.28：可选，按插件跳过目标 OS 校验
 ```
 
 ```tess
@@ -270,6 +272,8 @@ v0.6.7 起插件库不再要求 `main`：当输入 `.tess` 文件对应清单 `[
 自 v0.6.22 起 `[package] plugins_dir = "~/.tailor/plugins/"` 声明全局插件目录（tailor 安装约定）。前导 `~`（单独 `~`、`~/` 或 `~\`）展开为家目录（Windows 优先 `USERPROFILE`，其它平台优先 `HOME`，另一变量兜底；两者均未设置时按原样处理）；`[build] plugin-dirs` 条目同样支持 `~` 展开。查找顺序为 `[build] plugin-dirs` 各项 → `[package] plugins_dir` → 项目目录；`plugins_dir` 非字符串或为空串报 `E9007`，`[lib] root` 不受影响。独立插件库构建（`build <插件源码或 [lib] root>`）同时接受 `--plugin-mode=static` 与 `dynamic`：static 产出与 dynamic 同构的 `.tlb` 归档（契约、头文件、`plugin.mb`、打包源码与依赖），依赖中声明 `export = "dynamic"` 时仍报 `E4020`（请改用 `--plugin-mode=dynamic`）。
 
 自 v0.6.23 起 `[build] copy = [{ from = "assets/data.txt", to = "data/data.txt" }]` 声明复制文件清单：每个条目为内联表 `{ from = "...", to = "..." }`，`from` 相对 `tess.toml` 所在目录、`to` 相对输出目录（完整目标文件路径，父目录自动创建）；两者不得为空、不得为绝对路径、含 `..` 或盘符，否则报 `E9007`；未知键报 `E9004`。清单在 `build`、`run`、`build --lib` 以及独立/动态插件库构建成功后执行复制（`run` 无 `-o` 时复制到清单目录，否则复制到 `-o` 所在目录）；仅支持单文件条目（不含目录/通配符），源文件缺失或复制失败报 `E9007`（退出码 2）且不产出构建产物。
+
+自 v0.6.28 起 `[plugins.<别名>] ignore-os = true`（或全局 `[build] ignore-os = true`，任一为真即生效）跳过已声明插件 `.tlb` 归档的目标 OS 校验，使 static 宿主可在另一操作系统上消费归档并按其打包源码以宿主目标重新编译。非布尔值报 `E9004`（`` `[build] ignore-os` must be `true` or `false` `` / ``plugin `<别名>` `ignore-os` must be `true` or `false` ``）。仅跳过归档元数据的目标校验；dynamic 插件库仍要求归档目标与宿主一致。Rust 参考端 `tessrc` 与自举端 `tessc` 行为一致。
 
 自 v0.6.16 起 MIR 后端回收新分配的 `String` 值（`+` 拼接、`format` 中间片段与参数转换、`trim`/`to_upper`/`to_lower`/`to_string`、`std::string::byte_slice`、`std::json::stringify` 等临时值在使用、丢弃或重赋值时释放）；自有 `String` 局部变量在作用域退出/`return`/`break`/`continue`/重赋值时释放，函数级别名预扫描对可能被别名的变量保持泄漏安全（不悬垂），插件桥接 `__tess_ffi_*` 返回的 `Result` 块按新鲜对象回收。Win64 大栈帧探测补齐末页访问，COFF 单节重定位超过 65,535 条时使用标准溢出编码（`IMAGE_SCN_LNK_NRELOC_OVFL`）。
 

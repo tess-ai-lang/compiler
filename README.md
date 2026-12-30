@@ -231,12 +231,14 @@ plugin-mode = "dynamic"            # CLI `--plugin-mode` overrides this
 plugin-output = "out/plugins"      # v0.6.10: optional plugin dll/so output directory
 plugin-dirs = ["../shared/plugins"] # v0.6.21: optional external plugin directories, searched in order first
 copy = [{ from = "assets/data.txt", to = "data/data.txt" }] # v0.6.23: optional file-copy list, copied to the output directory after a successful build
+ignore-os = true                   # v0.6.28: optional; skip target-OS validation for every declared plugin
 
 [plugins.math]
 abi = "dist/math/math.tessabi.json"  # required in both modes (optional when `tlb` is used)
 source = "plugins/math/src/math.tess" # required for static, optional for dynamic auto-build
 tlb = "dist/math/math.tlb"            # v0.6.7: dynamic references `.tlb` archives only
 output = "out/math"                   # v0.6.10: optional per-plugin override
+ignore-os = true                     # v0.6.28: optional per-plugin target-OS validation skip
 ```
 
 ```tess
@@ -270,6 +272,8 @@ Since v0.6.21 `[build] plugin-dirs = ["../shared/plugins", ...]` lists external 
 Since v0.6.22 `[package] plugins_dir = "~/.tailor/plugins/"` declares a global plugin directory (the tailor install convention). A leading `~` (alone, `~/` or `~\`) expands to the home directory (`USERPROFILE` first on Windows, `HOME` first on other platforms, the other variable as fallback; entries stay literal when neither is set); the same expansion applies to `[build] plugin-dirs` entries. Directories are searched in order: `[build] plugin-dirs` entries, then `[package] plugins_dir`, then the project directory; non-string or empty `plugins_dir` values fail with `E9007`, and `[lib] root` is unaffected. Standalone plugin library builds (`build <plugin source or [lib] root>`) accept `--plugin-mode=static` as well as `dynamic`: static builds write the same `.tlb` archive structure (contract, header, `plugin.mb`, packaged sources and dependencies) and reject dependencies declared `export = "dynamic"` with `E4020` (use `--plugin-mode=dynamic`).
 
 Since v0.6.23 `[build] copy = [{ from = "assets/data.txt", to = "data/data.txt" }]` declares a file-copy list: each entry is an inline table `{ from = "...", to = "..." }`, `from` is relative to the `tess.toml` directory and `to` is relative to the output directory (a complete target file path; parent directories are created automatically). Both must be non-empty relative paths without `..`, absolute prefixes or drive letters, otherwise `E9007` is reported; unknown keys fail with `E9004`. Entries are copied after successful `build`, `run`, `build --lib`, standalone and dynamic plugin library builds (`run` copies into the manifest directory, or into `-o`'s directory when given). Only single-file entries are supported (no directories or globs); a missing source or failed copy reports `E9007` (exit code 2) and produces no build artifact.
+
+Since v0.6.28 `[plugins.<alias>] ignore-os = true` (or the global `[build] ignore-os = true`; the effective flag is true when either is set) skips the target-OS validation of a declared plugin's `.tlb` archive, so a static host can consume archives built on another OS and recompile their packaged sources for the host target. Non-boolean values fail with `E9004` (`` `[build] ignore-os` must be `true` or `false` `` / ``plugin `<alias>` `ignore-os` must be `true` or `false` ``). Only the archive metadata target check is skipped; a dynamic plugin library still requires a target-matching archive. Both `tessrc` and the self-hosted `tessc` implement the flag identically.
 
 Since v0.6.16 the MIR backend reclaims freshly allocated `String` values (`+`, `format` pieces and converted arguments, `trim`/`to_upper`/`to_lower`/`to_string`, `std::string::byte_slice`, `std::json::stringify`) when they are consumed, discarded or reassigned; owned `String` locals are released at scope exit/`return`/`break`/`continue`/reassignment, a function-level alias prescan keeps possibly-aliased locals leak-safe, and plugin bridge `__tess_ffi_*` `Result` blocks are treated as fresh. Win64 large-frame stack probing now touches the final frame page, and COFF objects with more than 65,535 relocations in a section use the standard overflow encoding (`IMAGE_SCN_LNK_NRELOC_OVFL`).
 

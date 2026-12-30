@@ -3293,6 +3293,7 @@ pub fn plugin_contract_manifest(spec: abi::AbiPluginSpec) -> abi::AbiManifest {
         plugin_output: "",
         plugin_dirs: [],
         copy_items: [],
+        ignore_os: false,
         has_build: false,
     };
 }
@@ -3969,7 +3970,8 @@ pub fn plugin_setup(
                     "plugin `" + item.alias + "` tlb archive declares alias `"
                         + tlb_archive.alias + "`", item.line, 1));
                 item_ok = false;
-            } else if (tlb_archive.target != host_target_triple()) {
+            } else if (tlb_archive.target != host_target_triple()
+                && !abi::abi_plugin_ignore_os(manifest, item.alias)) {
                 diags.push(abi::abi_error("E9007",
                     "plugin `" + item.alias + "` tlb targets `" + tlb_archive.target
                         + "`, expected `" + host_target_triple() + "`", item.line, 1));
@@ -4626,7 +4628,8 @@ fn plugin_dep_bundle(manifest: abi::AbiManifest, manifest_dir: String,
                     item.line, 1));
                 continue;
             }
-            if (archive.target != target) {
+            if (archive.target != target
+                && !abi::abi_plugin_ignore_os(manifest, alias)) {
                 diags.push(abi::abi_error("E9007",
                     "plugin `" + alias + "` tlb targets `" + archive.target
                         + "`, expected `" + target + "`", item.line, 1));
