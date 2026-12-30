@@ -1130,14 +1130,22 @@ pub fn mir_verify(program: MirProgram) -> [String] {
             }
             b = b + 1;
         }
-        var defs: [MirDef] = [];
+        var defined: [Bool] = [];
         var p = 0;
         while (p < function.params.len()) {
-            if (reg_defined(defs, function.params[p].reg)) {
+            let param_reg = function.params[p].reg;
+            var param_seen = false;
+            if (param_reg >= 0 && param_reg < defined.len()) {
+                param_seen = defined[param_reg];
+            }
+            if (param_seen) {
                 errors.push(function.symbol + ": virtual register v"
-                    + function.params[p].reg.to_string() + " is defined more than once");
-            } else {
-                defs.push(MirDef { reg: function.params[p].reg, ty: function.params[p].ty });
+                    + param_reg.to_string() + " is defined more than once");
+            } else if (param_reg >= 0) {
+                while (defined.len() <= param_reg) {
+                    defined.push(false);
+                }
+                defined[param_reg] = true;
             }
             p = p + 1;
         }
@@ -1147,37 +1155,19 @@ pub fn mir_verify(program: MirProgram) -> [String] {
             while (i < function.blocks[b].instrs.len()) {
                 match (mir_instr_dst(function.blocks[b].instrs[i])) {
                     case some(reg) => {
-                        var ty = MirTy::MUnit;
-                        match (function.blocks[b].instrs[i]) {
-                            case IConst(_, value_ty, _) => { ty = value_ty; }
-                            case ICopy(_, value_ty, _) => { ty = value_ty; }
-                            case IStackAddr(_, value_ty, _) => { ty = value_ty; }
-                            case IGlobalAddr(_, value_ty, _) => { ty = value_ty; }
-                            case ILoad(_, value_ty, _) => { ty = value_ty; }
-                            case IPtrOffset(_, value_ty, _, _) => { ty = value_ty; }
-                            case IBinary(_, value_ty, _, _, _, _) => { ty = value_ty; }
-                            case IUnary(_, value_ty, _, _) => { ty = value_ty; }
-                            case ICompare(_, value_ty, _, _, _) => { ty = value_ty; }
-                            case ICast(_, _, to, _, _) => { ty = to; }
-                            case ICall(_, _, _, ret) => { ty = ret; }
-                            case ICallIndirect(_, _, _, _, ret) => { ty = ret; }
-                            case IStructNew(_, value_ty, _) => { ty = value_ty; }
-                            case IFieldGet(_, value_ty, _, _) => { ty = value_ty; }
-                            case IEnumNew(_, value_ty, _, _) => { ty = value_ty; }
-                            case IEnumTag(_, value_ty, _) => { ty = value_ty; }
-                            case IEnumPayload(_, value_ty, _, _) => { ty = value_ty; }
-                            case IArrayNew(_, value_ty, _) => { ty = value_ty; }
-                            case IArrayLen(_, value_ty, _) => { ty = value_ty; }
-                            case IArrayGet(_, value_ty, _, _) => { ty = value_ty; }
-                            case IRuntimeCall(_, _, _, ret) => { ty = ret; }
-                            default => {}
+                        var reg_seen = false;
+                        if (reg >= 0 && reg < defined.len()) {
+                            reg_seen = defined[reg];
                         }
-                        if (reg_defined(defs, reg)) {
+                        if (reg_seen) {
                             errors.push(function.symbol + ": virtual register v"
                                 + reg.to_string() + " is defined more than once (bb"
                                 + function.blocks[b].label.to_string() + ")");
-                        } else {
-                            defs.push(MirDef { reg: reg, ty: ty });
+                        } else if (reg >= 0) {
+                            while (defined.len() <= reg) {
+                                defined.push(false);
+                            }
+                            defined[reg] = true;
                         }
                     }
                     case none => {}
@@ -1185,9 +1175,14 @@ pub fn mir_verify(program: MirProgram) -> [String] {
                 let uses = mir_instr_uses(function.blocks[b].instrs[i]);
                 var u = 0;
                 while (u < uses.len()) {
-                    if (!reg_defined(defs, uses[u])) {
+                    var use_reg = uses[u];
+                    var use_seen = false;
+                    if (use_reg >= 0 && use_reg < defined.len()) {
+                        use_seen = defined[use_reg];
+                    }
+                    if (!use_seen) {
                         errors.push(function.symbol + ": use of undefined virtual register v"
-                            + uses[u].to_string());
+                            + use_reg.to_string());
                     }
                     u = u + 1;
                 }
@@ -1228,7 +1223,11 @@ pub fn mir_verify(program: MirProgram) -> [String] {
                 case TReturn(value) => {
                     match (value) {
                         case some(reg) => {
-                            if (!reg_defined(defs, reg)) {
+                            var ret_seen = false;
+                            if (reg >= 0 && reg < defined.len()) {
+                                ret_seen = defined[reg];
+                            }
+                            if (!ret_seen) {
                                 errors.push(function.symbol
                                     + ": use of undefined virtual register v" + reg.to_string());
                             }

@@ -191,10 +191,14 @@ pub fn tess_array_buf_reserve(
         }
         return rt_buf_new(initial, elem_size, is_string);
     }
-    if (rt_buf_cap(data) >= min_cap) {
+    var cap: Int = 0;
+    unsafe {
+        cap = load_i64(data - 16);
+    };
+    if (cap >= min_cap) {
         return data;
     }
-    var new_cap: Int = rt_buf_cap(data);
+    var new_cap: Int = cap;
     if (new_cap <= 0) {
         new_cap = 1;
     }
@@ -311,14 +315,22 @@ pub fn tess_array_ensure_unique(array: Int, elem_size: Int, is_string: Int) -> U
     if (array == 0) {
         return;
     }
-    let data: Int = rt_load(array + 8);
+    var data: Int = 0;
+    var length: Int = 0;
+    var rc: Int = 0;
+    unsafe {
+        data = load_i64(array + 8);
+        length = load_i64(array);
+    };
     if (data == 0) {
         return;
     }
-    if (rt_buf_rc(data) <= 1) {
+    unsafe {
+        rc = load_i64(data - 32);
+    };
+    if (rc <= 1) {
         return;
     }
-    let length: Int = rt_load(array);
     let copy: Int = rt_buf_new(length, elem_size, is_string);
     if (copy == 0) {
         return;
@@ -391,6 +403,22 @@ pub fn tess_mir_array_push(array: Int, value: Int, elem_kind: Int) -> Unit {
     }
     let length: Int = rt_load(array);
     let old: Int = rt_load(array + 8);
+    // Fast path: the buffer already has spare capacity, so reserve would just
+    // return the same pointer. Inline the append to avoid three nested calls
+    // (v0.6.26).
+    if (old != 0) {
+        var cap: Int = 0;
+        unsafe {
+            cap = load_i64(old - 16);
+        };
+        if (cap >= length + 1) {
+            unsafe {
+                store_i64(old + length * 8, value);
+            };
+            rt_store(array, length + 1);
+            return;
+        }
+    }
     // `[String]` growth keeps the legacy behaviour: the buffer does not take a
     // new string reference and the old buffer is left alive (matching the
     // existing string-array ownership model). Plain and `Map` buffers are

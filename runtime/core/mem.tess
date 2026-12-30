@@ -88,25 +88,45 @@ fn rt_slab_size(idx: Int) -> Int {
 
 /// Smallest slab class that fits `size`, or -1 when it needs the general heap.
 fn rt_slab_index(size: Int) -> Int {
-    if (size <= 8) { return 0; }
-    if (size <= 16) { return 1; }
-    if (size <= 24) { return 2; }
-    if (size <= 32) { return 3; }
-    if (size <= 48) { return 4; }
-    if (size <= 64) { return 5; }
-    if (size <= 96) { return 6; }
-    if (size <= 128) { return 7; }
-    if (size <= 192) { return 8; }
-    if (size <= 256) { return 9; }
-    if (size <= 384) { return 10; }
-    if (size <= 512) { return 11; }
-    if (size <= 768) { return 12; }
-    if (size <= 1024) { return 13; }
-    if (size <= 1536) { return 14; }
-    if (size <= 2048) { return 15; }
-    if (size <= 3072) { return 16; }
-    if (size <= 4096) { return 17; }
-    if (size <= 6144) { return 18; }
+    if (size <= 32) {
+        if (size <= 16) {
+            if (size <= 8) { return 0; }
+            return 1;
+        }
+        if (size <= 24) { return 2; }
+        return 3;
+    }
+    if (size <= 128) {
+        if (size <= 64) {
+            if (size <= 48) { return 4; }
+            return 5;
+        }
+        if (size <= 96) { return 6; }
+        return 7;
+    }
+    if (size <= 768) {
+        if (size <= 256) {
+            if (size <= 192) { return 8; }
+            return 9;
+        }
+        if (size <= 512) {
+            if (size <= 384) { return 10; }
+            return 11;
+        }
+        return 12;
+    }
+    if (size <= 3072) {
+        if (size <= 1536) {
+            if (size <= 1024) { return 13; }
+            return 14;
+        }
+        if (size <= 2048) { return 15; }
+        return 16;
+    }
+    if (size <= 6144) {
+        if (size <= 4096) { return 17; }
+        return 18;
+    }
     if (size <= 8192) { return 19; }
     return -1;
 }
@@ -149,31 +169,52 @@ fn rt_slab_new_page(idx: Int) -> Int {
 fn rt_slab_alloc(idx: Int) -> Int {
     let state: Int = __tess_rt_state();
     let head_addr: Int = state + 8 + idx * 8;
-    let head: Int = rt_load(head_addr);
+    var head: Int = 0;
+    unsafe {
+        head = load_i64(head_addr);
+    };
     if (head != 0) {
-        rt_store(head_addr, rt_load(head));
+        var next: Int = 0;
+        unsafe {
+            next = load_i64(head);
+            store_i64(head_addr, next);
+        };
         return head;
     }
     let page_addr: Int = state + 176 + idx * 8;
-    var page: Int = rt_load(page_addr);
+    var page: Int = 0;
+    unsafe {
+        page = load_i64(page_addr);
+    };
     let size: Int = rt_slab_size(idx);
     if (page == 0) {
         page = rt_slab_new_page(idx);
         if (page == 0) {
             return 0;
         }
-        rt_store(page_addr, page);
+        unsafe {
+            store_i64(page_addr, page);
+        };
     }
-    var bump: Int = rt_load(page + 8);
-    if (bump + size > rt_load(page + 16)) {
+    var bump: Int = 0;
+    var limit: Int = 0;
+    unsafe {
+        bump = load_i64(page + 8);
+        limit = load_i64(page + 16);
+    };
+    if (bump + size > limit) {
         page = rt_slab_new_page(idx);
         if (page == 0) {
             return 0;
         }
-        rt_store(page_addr, page);
+        unsafe {
+            store_i64(page_addr, page);
+        };
         bump = page + 64;
     }
-    rt_store(page + 8, bump + size);
+    unsafe {
+        store_i64(page + 8, bump + size);
+    };
     return bump;
 }
 
@@ -285,14 +326,21 @@ pub fn tess_free(pointer: Int) -> Unit {
     }
     // Slab blocks are identified by the magic word at their 64 KiB page base.
     let page: Int = pointer - (pointer % 65536);
-    let header: Int = rt_load(page);
+    var header: Int = 0;
+    unsafe {
+        header = load_i64(page);
+    };
     let magic: Int = 0x51AB000000000000;
     if (header >= magic && header < magic + 64) {
         let idx: Int = header - magic;
         let state: Int = __tess_rt_state();
         let head_addr: Int = state + 8 + idx * 8;
-        rt_store(pointer, rt_load(head_addr));
-        rt_store(head_addr, pointer);
+        var head: Int = 0;
+        unsafe {
+            head = load_i64(head_addr);
+            store_i64(pointer, head);
+            store_i64(head_addr, pointer);
+        };
         return;
     }
     let block: Int = pointer - 16;

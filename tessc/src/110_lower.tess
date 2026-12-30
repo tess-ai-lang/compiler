@@ -17262,8 +17262,31 @@ pub fn lower_binary(
                 }
                 return some(concat_dst);
             }
-            if (op == "==" || op == "!=" || op == "<" || op == "<="
-                || op == ">" || op == ">=") {
+            if (op == "==" || op == "!=") {
+                var call_args: [Int] = [];
+                call_args.push(lhs);
+                call_args.push(rhs);
+                let equal = self.std_call_value("tess_str_eq", call_args,
+                    mir::MirTy::MI64);
+                if (left_fresh) {
+                    var eq_rel_l: [Int] = [];
+                    eq_rel_l.push(lhs);
+                    self.std_call_void("tess_str_release", eq_rel_l);
+                }
+                if (right_fresh) {
+                    var eq_rel_r: [Int] = [];
+                    eq_rel_r.push(rhs);
+                    self.std_call_void("tess_str_release", eq_rel_r);
+                }
+                var pred = mir::CmpPred::CNe;
+                if (op == "!=") { pred = mir::CmpPred::CEq; }
+                let zero = self.std_int_const(0);
+                let dst = self.temp();
+                self.emit(mir::MirInstr::ICompare(dst, mir::MirTy::MI64, pred,
+                    equal, zero));
+                return some(dst);
+            }
+            if (op == "<" || op == "<=" || op == ">" || op == ">=") {
                 var call_args: [Int] = [];
                 call_args.push(lhs);
                 call_args.push(rhs);
@@ -17279,10 +17302,8 @@ pub fn lower_binary(
                     cmp_rel_r.push(rhs);
                     self.std_call_void("tess_str_release", cmp_rel_r);
                 }
-                var pred = mir::CmpPred::CEq;
-                if (op == "!=") { pred = mir::CmpPred::CNe; }
-                else if (op == "<") { pred = mir::CmpPred::CLt; }
-                else if (op == "<=") { pred = mir::CmpPred::CLe; }
+                var pred = mir::CmpPred::CLt;
+                if (op == "<=") { pred = mir::CmpPred::CLe; }
                 else if (op == ">") { pred = mir::CmpPred::CGt; }
                 else if (op == ">=") { pred = mir::CmpPred::CGe; }
                 let zero = self.std_int_const(0);

@@ -16158,15 +16158,49 @@ impl<'a> Lowerer<'a> {
                     }
                     Ok(dst)
                 }
-                BinaryOp::Eq
-                | BinaryOp::Ne
-                | BinaryOp::Lt
+                BinaryOp::Eq | BinaryOp::Ne => {
+                    // Equality uses the length-first `tess_str_eq` runtime
+                    // helper (returns 1/0, v0.6.26): comparing the result
+                    // with zero gives `==` -> Ne 0 and `!=` -> Eq 0.
+                    let predicate = match op {
+                        BinaryOp::Eq => CmpPred::Ne,
+                        BinaryOp::Ne => CmpPred::Eq,
+                        _ => unreachable!(),
+                    };
+                    let equal = self.temp();
+                    self.emit(MirInstr::Call {
+                        dst: Some(equal),
+                        symbol: "tess_str_eq".to_string(),
+                        args: vec![lhs, rhs],
+                        ret: MirTy::I64,
+                    });
+                    if left_fresh {
+                        self.emit_string_release_value(lhs);
+                    }
+                    if right_fresh {
+                        self.emit_string_release_value(rhs);
+                    }
+                    let zero = self.temp();
+                    self.emit(MirInstr::Const {
+                        dst: zero,
+                        ty: MirTy::I64,
+                        value: Const::Int(0),
+                    });
+                    let dst = self.temp();
+                    self.emit(MirInstr::Compare {
+                        dst,
+                        ty: MirTy::I64,
+                        pred: predicate,
+                        lhs: equal,
+                        rhs: zero,
+                    });
+                    Ok(dst)
+                }
+                BinaryOp::Lt
                 | BinaryOp::Le
                 | BinaryOp::Gt
                 | BinaryOp::Ge => {
                     let predicate = match op {
-                        BinaryOp::Eq => CmpPred::Eq,
-                        BinaryOp::Ne => CmpPred::Ne,
                         BinaryOp::Lt => CmpPred::Lt,
                         BinaryOp::Le => CmpPred::Le,
                         BinaryOp::Gt => CmpPred::Gt,

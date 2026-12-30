@@ -136,19 +136,47 @@ pub fn tess_str_release(value: Int) -> Unit {
 }
 
 pub fn tess_str_len(value: Int) -> Int {
-    return rt_str_length(value);
+    if (value == 0) {
+        return 0;
+    }
+    var length: Int = 0;
+    unsafe {
+        length = load_i64(value + 8);
+    };
+    return length;
 }
 
 /// Raw payload pointer (`NULL` for the null string). Matches `runtime.c`'s
 /// `tess_str_data`; used by `core/io.tess` and `core/panic.tess` when they
 /// emit bytes.
 pub fn tess_str_data(value: Int) -> Int {
-    return rt_str_data(value);
+    if (value == 0) {
+        return 0;
+    }
+    var data: Int = 0;
+    unsafe {
+        data = load_i64(value + 16);
+    };
+    return data;
 }
 
 pub fn tess_str_concat(left: Int, right: Int) -> Int {
-    let left_length: Int = rt_str_length(left);
-    let right_length: Int = rt_str_length(right);
+    var left_length: Int = 0;
+    var right_length: Int = 0;
+    var left_data: Int = 0;
+    var right_data: Int = 0;
+    if (left != 0) {
+        unsafe {
+            left_length = load_i64(left + 8);
+            left_data = load_i64(left + 16);
+        };
+    }
+    if (right != 0) {
+        unsafe {
+            right_length = load_i64(right + 8);
+            right_data = load_i64(right + 16);
+        };
+    }
     let value: Int = rt_str_alloc(left_length + right_length);
     if (value == 0) {
         return 0;
@@ -156,12 +184,12 @@ pub fn tess_str_concat(left: Int, right: Int) -> Int {
     let out: Int = rt_str_data(value);
     if (left_length > 0) {
         unsafe {
-            memcpy(out, rt_str_data(left), left_length);
+            memcpy(out, left_data, left_length);
         };
     }
     if (right_length > 0) {
         unsafe {
-            memcpy(out + left_length, rt_str_data(right), right_length);
+            memcpy(out + left_length, right_data, right_length);
         };
     }
     return value;
@@ -174,22 +202,67 @@ pub fn tess_str_eq(left: Int, right: Int) -> Int {
     if (left == 0 || right == 0) {
         return 0;
     }
-    let left_length: Int = rt_str_length(left);
-    if (left_length != rt_str_length(right)) {
+    var left_length: Int = 0;
+    var right_length: Int = 0;
+    unsafe {
+        left_length = load_i64(left + 8);
+        right_length = load_i64(right + 8);
+    };
+    if (left_length != right_length) {
         return 0;
     }
-    return rt_bytes_equal(rt_str_data(left), rt_str_data(right), left_length);
+    if (left_length <= 0) {
+        return 1;
+    }
+    var left_data: Int = 0;
+    var right_data: Int = 0;
+    unsafe {
+        left_data = load_i64(left + 16);
+        right_data = load_i64(right + 16);
+    };
+    if (left_data == right_data) {
+        return 1;
+    }
+    var index: Int = 0;
+    while (index < left_length) {
+        var x: Int = 0;
+        var y: Int = 0;
+        unsafe {
+            x = load_u8(left_data + index);
+            y = load_u8(right_data + index);
+        };
+        if (x != y) {
+            return 0;
+        }
+        index = index + 1;
+    }
+    return 1;
 }
 
 pub fn tess_str_cmp(left: Int, right: Int) -> Int {
-    let left_length: Int = rt_str_length(left);
-    let right_length: Int = rt_str_length(right);
+    if (left == right) {
+        return 0;
+    }
+    var left_length: Int = 0;
+    var right_length: Int = 0;
+    var a: Int = 0;
+    var b: Int = 0;
+    if (left != 0) {
+        unsafe {
+            left_length = load_i64(left + 8);
+            a = load_i64(left + 16);
+        };
+    }
+    if (right != 0) {
+        unsafe {
+            right_length = load_i64(right + 8);
+            b = load_i64(right + 16);
+        };
+    }
     var limit: Int = left_length;
     if (right_length < limit) {
         limit = right_length;
     }
-    let a: Int = rt_str_data(left);
-    let b: Int = rt_str_data(right);
     var index: Int = 0;
     while (index < limit) {
         var x: Int = 0;
@@ -216,19 +289,47 @@ pub fn tess_str_cmp(left: Int, right: Int) -> Int {
 }
 
 pub fn tess_str_contains(haystack: Int, needle: Int) -> Int {
-    let needle_length: Int = rt_str_length(needle);
+    var haystack_length: Int = 0;
+    var haystack_data: Int = 0;
+    var needle_length: Int = 0;
+    var needle_data: Int = 0;
+    if (haystack != 0) {
+        unsafe {
+            haystack_length = load_i64(haystack + 8);
+            haystack_data = load_i64(haystack + 16);
+        };
+    }
+    if (needle != 0) {
+        unsafe {
+            needle_length = load_i64(needle + 8);
+            needle_data = load_i64(needle + 16);
+        };
+    }
     if (needle_length == 0) {
         return 1;
     }
-    let haystack_length: Int = rt_str_length(haystack);
     if (haystack_length < needle_length) {
         return 0;
     }
-    let hay: Int = rt_str_data(haystack);
-    let pin: Int = rt_str_data(needle);
     var index: Int = 0;
     while (index + needle_length <= haystack_length) {
-        if (rt_bytes_equal(hay + index, pin, needle_length) == 1) {
+        var matched: Int = 1;
+        var j: Int = 0;
+        while (j < needle_length) {
+            var x: Int = 0;
+            var y: Int = 0;
+            unsafe {
+                x = load_u8(haystack_data + index + j);
+                y = load_u8(needle_data + j);
+            };
+            if (x != y) {
+                matched = 0;
+                j = needle_length;
+            } else {
+                j = j + 1;
+            }
+        }
+        if (matched == 1) {
             return 1;
         }
         index = index + 1;
@@ -237,30 +338,82 @@ pub fn tess_str_contains(haystack: Int, needle: Int) -> Int {
 }
 
 pub fn tess_str_starts_with(value: Int, prefix: Int) -> Int {
-    let length: Int = rt_str_length(prefix);
-    if (length == 0) {
+    var prefix_length: Int = 0;
+    var prefix_data: Int = 0;
+    if (prefix != 0) {
+        unsafe {
+            prefix_length = load_i64(prefix + 8);
+            prefix_data = load_i64(prefix + 16);
+        };
+    }
+    if (prefix_length == 0) {
         return 1;
     }
-    if (rt_str_length(value) < length) {
+    var value_length: Int = 0;
+    var value_data: Int = 0;
+    if (value != 0) {
+        unsafe {
+            value_length = load_i64(value + 8);
+            value_data = load_i64(value + 16);
+        };
+    }
+    if (value_length < prefix_length) {
         return 0;
     }
-    return rt_bytes_equal(rt_str_data(value), rt_str_data(prefix), length);
+    var index: Int = 0;
+    while (index < prefix_length) {
+        var x: Int = 0;
+        var y: Int = 0;
+        unsafe {
+            x = load_u8(value_data + index);
+            y = load_u8(prefix_data + index);
+        };
+        if (x != y) {
+            return 0;
+        }
+        index = index + 1;
+    }
+    return 1;
 }
 
 pub fn tess_str_ends_with(value: Int, suffix: Int) -> Int {
-    let length: Int = rt_str_length(suffix);
-    if (length == 0) {
+    var suffix_length: Int = 0;
+    var suffix_data: Int = 0;
+    if (suffix != 0) {
+        unsafe {
+            suffix_length = load_i64(suffix + 8);
+            suffix_data = load_i64(suffix + 16);
+        };
+    }
+    if (suffix_length == 0) {
         return 1;
     }
-    let value_length: Int = rt_str_length(value);
-    if (value_length < length) {
+    var value_length: Int = 0;
+    var value_data: Int = 0;
+    if (value != 0) {
+        unsafe {
+            value_length = load_i64(value + 8);
+            value_data = load_i64(value + 16);
+        };
+    }
+    if (value_length < suffix_length) {
         return 0;
     }
-    return rt_bytes_equal(
-        rt_str_data(value) + (value_length - length),
-        rt_str_data(suffix),
-        length,
-    );
+    var offset: Int = value_length - suffix_length;
+    var index: Int = 0;
+    while (index < suffix_length) {
+        var x: Int = 0;
+        var y: Int = 0;
+        unsafe {
+            x = load_u8(value_data + offset + index);
+            y = load_u8(suffix_data + index);
+        };
+        if (x != y) {
+            return 0;
+        }
+        index = index + 1;
+    }
+    return 1;
 }
 
 pub fn tess_str_trim(value: Int) -> Int {
@@ -579,13 +732,21 @@ pub fn tess_str_byte_slice(text: Int, start: Int, end: Int) -> Int {
 
 /// Unsigned byte at `index`; returns -1 when the offset is out of range.
 pub fn tess_str_byte_at(text: Int, index: Int) -> Int {
-    let length: Int = rt_str_length(text);
+    if (text == 0) {
+        return 0 - 1;
+    }
+    var length: Int = 0;
+    var data: Int = 0;
+    unsafe {
+        length = load_i64(text + 8);
+        data = load_i64(text + 16);
+    };
     if (index < 0 || index >= length) {
         return 0 - 1;
     }
     var byte: Int = 0;
     unsafe {
-        byte = load_u8(rt_str_data(text) + index);
+        byte = load_u8(data + index);
     };
     return byte;
 }
