@@ -242,6 +242,7 @@ fn pe_resolved_none() -> PeResolved {
 fn pe_resolve(
     name: String,
     object_index: Int,
+    local_index: lk::SymbolIndex,
     loaded: [lk::LoadedObject],
     placements: [[lk::LinkPlacement]],
     outputs: [PeOutSection],
@@ -253,10 +254,10 @@ fn pe_resolve(
     thunk_offsets: [Int],
 ) -> PeResolved {
     let object = loaded[object_index].object;
-    var i = 0;
-    while (i < object.symbols.len()) {
-        let symbol = object.symbols[i];
-        if (symbol.name == name && symbol.has_section) {
+    let local_slot = lk::link_symbol_index_find(local_index, name);
+    if (local_slot >= 0) {
+        let symbol = object.symbols[local_slot];
+        if (symbol.has_section) {
             let placement = placements[object_index][symbol.section];
             if (!placement.has) {
                 return pe_resolved_none();
@@ -271,7 +272,6 @@ fn pe_resolve(
                 direct: false,
             };
         }
-        i = i + 1;
     }
     let slot = lk::link_defined_find(defined, name);
     if (slot >= 0) {
@@ -1378,6 +1378,12 @@ pub fn link_pe(options: lk::LinkOptions) -> Result<lk::LinkSummary, Error> {
     }
 
     // Apply relocations and collect base-relocation sites.
+    var local_indexes: [lk::SymbolIndex] = [];
+    pi = 0;
+    while (pi < loaded.len()) {
+        local_indexes.push(lk::link_symbol_index_build(loaded[pi].object));
+        pi = pi + 1;
+    }
     var reloc_sites: [PeRelocSite] = [];
     var pending: [PePendingPatch] = [];
     pi = 0;
@@ -1392,9 +1398,9 @@ pub fn link_pe(options: lk::LinkOptions) -> Result<lk::LinkSummary, Error> {
                 var r = 0;
                 while (r < section.relocs.len()) {
                     let reloc = section.relocs[r];
-                    let resolved = pe_resolve(reloc.symbol, pi, loaded, placements_list,
-                        outputs, &var defined, imports, iat_rva, iat_slot_offsets,
-                        text_rva, thunk_offsets);
+                    let resolved = pe_resolve(reloc.symbol, pi, local_indexes[pi], loaded,
+                        placements_list, outputs, &var defined, imports, iat_rva,
+                        iat_slot_offsets, text_rva, thunk_offsets);
                     if (!resolved.found) {
                         return err(Error::new("internal: unresolved symbol `" + reloc.symbol
                             + "` referenced by " + origin));
@@ -1481,16 +1487,24 @@ pub fn link_pe(options: lk::LinkOptions) -> Result<lk::LinkSummary, Error> {
         }
         pi = pi + 1;
     }
-    var pp = 0;
-    while (pp < pending.len()) {
-        let item = pending[pp];
-        var out = outputs[item.output_index];
-        var data = out.data;
-        lk::link_write_patched(&var data, item.offset, item.kind, item.value,
-            item.symbol)?;
+    // Patch each output section once (one copy-in/copy-out per section
+    // instead of one COW copy per relocation).
+    var patch_output = 0;
+    while (patch_output < outputs.len()) {
+        var data = outputs[patch_output].data;
+        var pp = 0;
+        while (pp < pending.len()) {
+            let item = pending[pp];
+            if (item.output_index == patch_output) {
+                lk::link_write_patched(&var data, item.offset, item.kind, item.value,
+                    item.symbol)?;
+            }
+            pp = pp + 1;
+        }
+        var out = outputs[patch_output];
         out.data = data;
-        outputs.set(item.output_index, out);
-        pp = pp + 1;
+        outputs.set(patch_output, out);
+        patch_output = patch_output + 1;
     }
 
     // Build `.reloc` and lay it out after the other sections.

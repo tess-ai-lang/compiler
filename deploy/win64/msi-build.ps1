@@ -3,8 +3,9 @@
 # populate deploy/win64/output/bin.
 #
 # Inputs bundled into the package:
-#   - deploy/win64/output/bin (or -BinDir): every file (the three sets built by
-#     bin-build.ps1: tessrc*, tessrcc*, tessc* and their companion tools)
+#   - deploy/win64/output/bin (or -BinDir): every file (the four sets built by
+#     bin-build.ps1: tessrc*, tessrcc*, tessc*, tessct* and their companion
+#     tools)
 #   - deploy/win64/tools (or -ToolsDir): every file, packaged unconditionally
 #     and installed into the same directory as tessc.exe (INSTALLDIR root)
 #   - the repository runtime source tree and prebuilt Windows runtime archive
@@ -98,12 +99,13 @@ if (-not $ToolsDir) {
 $binDir = [IO.Path]::GetFullPath($BinDir)
 $toolsDir = [IO.Path]::GetFullPath($ToolsDir)
 
-# Built-in binaries expected in the bin directory (all three sets produced by
-# bin-build.ps1: tessrc*, tessrcc*, tessc*).
+# Built-in binaries expected in the bin directory (all four sets produced by
+# bin-build.ps1: tessrc*, tessrcc*, tessc*, tessct*).
 $requiredBins = @(
     'tessrc.exe', 'tessrc-link.exe', 'tessrc-res.exe', 'tessrc-objdump.exe',
     'tessrcc.exe', 'tessrcc-link.exe', 'tessrcc-res.exe', 'tessrcc-objdump.exe',
-    'tessc.exe', 'tessc-link.exe', 'tessc-res.exe', 'tessc-objdump.exe'
+    'tessc.exe', 'tessc-link.exe', 'tessc-res.exe', 'tessc-objdump.exe',
+    'tessct.exe', 'tessct-link.exe', 'tessct-res.exe', 'tessct-objdump.exe'
 )
 $binNames = @{}
 if (-not (Test-Path -LiteralPath $binDir -PathType Container)) {
@@ -485,7 +487,7 @@ try {
     Add-MsiRow 'Media' @('DiskId', 'LastSequence', 'DiskPrompt', 'Cabinet', 'VolumeLabel', 'Source') @(1, $files.Count, 'Tess Language Compiler', '#disk1.cab', $null, $null)
 
     # Feature tables
-    Add-MsiRow 'Feature' @('Feature', 'Feature_Parent', 'Title', 'Description', 'Display', 'Level', 'Directory_', 'Attributes') @('Main', $null, 'Tess Language Compiler', 'Tess compiler toolchain (tessrc, tessrcc, tessc and companion tools, extra tools, runtime)', 1, 1, 'INSTALLDIR', 0)
+    Add-MsiRow 'Feature' @('Feature', 'Feature_Parent', 'Title', 'Description', 'Display', 'Level', 'Directory_', 'Attributes') @('Main', $null, 'Tess Language Compiler', 'Tess compiler toolchain (tessrc, tessrcc, tessc, tessct and companion tools, extra tools, runtime)', 1, 1, 'INSTALLDIR', 0)
     foreach ($compName in $componentDefs.Keys) {
         Add-MsiRow 'FeatureComponents' @('Feature_', 'Component_') @('Main', $compName)
     }

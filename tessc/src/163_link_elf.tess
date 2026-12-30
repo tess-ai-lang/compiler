@@ -1144,23 +1144,23 @@ fn link_finalize_shared_tables(
 fn link_resolve_address(
     name: String,
     object_index: Int,
+    local_index: lk::SymbolIndex,
     loaded: [lk::LoadedObject],
     placements: [[lk::LinkPlacement]],
     outputs: [LinkOutputSection],
     defined: &var lk::DefinedTable,
 ) -> Int {
     let object = loaded[object_index].object;
-    var i = 0;
-    while (i < object.symbols.len()) {
-        let symbol = object.symbols[i];
-        if (symbol.name == name && symbol.has_section) {
+    let local_slot = lk::link_symbol_index_find(local_index, name);
+    if (local_slot >= 0) {
+        let symbol = object.symbols[local_slot];
+        if (symbol.has_section) {
             let placement = placements[object_index][symbol.section];
             if (placement.has) {
                 return outputs[placement.index].vaddr + placement.offset + symbol.value;
             }
             return 0 - 1;
         }
-        i = i + 1;
     }
     let slot = lk::link_defined_find(defined, name);
     if (slot < 0) {
@@ -1176,21 +1176,21 @@ fn link_resolve_address(
 fn link_resolve_extra_offset(
     name: String,
     object_index: Int,
+    local_index: lk::SymbolIndex,
     loaded: [lk::LoadedObject],
     extra_placements: [[lk::LinkPlacement]],
 ) -> Int {
     let object = loaded[object_index].object;
-    var i = 0;
-    while (i < object.symbols.len()) {
-        let symbol = object.symbols[i];
-        if (symbol.name == name && symbol.has_section) {
+    let local_slot = lk::link_symbol_index_find(local_index, name);
+    if (local_slot >= 0) {
+        let symbol = object.symbols[local_slot];
+        if (symbol.has_section) {
             let placement = extra_placements[object_index][symbol.section];
             if (placement.has) {
                 return placement.offset + symbol.value;
             }
             return 0 - 1;
         }
-        i = i + 1;
     }
     return 0 - 1;
 }
@@ -1514,6 +1514,12 @@ pub fn link_elf(options: lk::LinkOptions) -> Result<lk::LinkSummary, Error> {
     }
 
     // Apply relocations grouped by output section (one copy in/out).
+    var local_indexes: [lk::SymbolIndex] = [];
+    oi = 0;
+    while (oi < loaded.len()) {
+        local_indexes.push(lk::link_symbol_index_build(loaded[oi].object));
+        oi = oi + 1;
+    }
     var relative_offsets: [Int] = [];
     var relative_addends: [Int] = [];
     var out_index = 0;
@@ -1532,8 +1538,9 @@ pub fn link_elf(options: lk::LinkOptions) -> Result<lk::LinkSummary, Error> {
                     var r = 0;
                     while (r < section.relocs.len()) {
                         let reloc = section.relocs[r];
-                        var address = link_resolve_address(reloc.symbol, oi, loaded,
-                            placements_list, outputs, &var defined);
+                        var address = link_resolve_address(reloc.symbol, oi,
+                            local_indexes[oi], loaded, placements_list, outputs,
+                            &var defined);
                         if (address < 0) {
                             let plt = link_map_find(plt_addresses, reloc.symbol);
                             if (plt >= 0) {
@@ -1620,7 +1627,7 @@ pub fn link_elf(options: lk::LinkOptions) -> Result<lk::LinkSummary, Error> {
                         var value = 0;
                         if (reloc.kind == 5) {
                             let offset = link_resolve_extra_offset(reloc.symbol, oi,
-                                loaded, extra_placements_list);
+                                local_indexes[oi], loaded, extra_placements_list);
                             if (offset < 0) {
                                 return err(Error::new("undefined symbol `" + reloc.symbol
                                     + "` referenced by debug section " + section.name
@@ -1634,8 +1641,9 @@ pub fn link_elf(options: lk::LinkOptions) -> Result<lk::LinkSummary, Error> {
                             }
                             value = v;
                         } else {
-                            let address = link_resolve_address(reloc.symbol, oi, loaded,
-                                placements_list, outputs, &var defined);
+                            let address = link_resolve_address(reloc.symbol, oi,
+                                local_indexes[oi], loaded, placements_list, outputs,
+                                &var defined);
                             if (address < 0) {
                                 return err(Error::new("undefined symbol `" + reloc.symbol
                                     + "` referenced by debug section " + section.name

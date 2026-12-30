@@ -1,6 +1,6 @@
 # Build the Tess Windows x64 compiler binaries into deploy/win64/output/bin.
 #
-# Two source trees are compiled and the outputs are kept as three sets:
+# Two source trees are compiled and the outputs are kept as four sets:
 #   1. rust -> tessrc: the Rust reference compiler and its companion tools,
 #      built with cargo (tessrc.exe, tessrc-link.exe, tessrc-res.exe,
 #      tessrc-objdump.exe).
@@ -14,6 +14,12 @@
 #      `tessrcc build --emit-obj --no-link` and linked by tessrc-link together
 #      with a tessrc-res resource object and the runtime archive, because
 #      `tessrcc build` has no --link-object and rejects --link-arg.
+#   4. tessc -> tessct: the self-hosted tessc project compiled once more by
+#      the self-hosted tessc toolchain built in set 3 (tessct.exe,
+#      tessct-link.exe, tessct-res.exe, tessct-objdump.exe). The object is
+#      produced with `tessc build --emit-obj --no-link`, the resource with
+#      tessc-res and the link is done by tessc-link (TESS_LINK points at the
+#      set 3 tessc-link.exe), replacing the former `--diag-digest` self-check.
 #
 # Output: deploy/win64/output/bin/*.exe (overwritten in place).
 # The version is read from tessrc/Cargo.toml (single source of truth).
@@ -251,13 +257,6 @@ try {
     }
     Assert-File $cExe 'tessc link output'
 
-    Write-Host '==> self-checking tessc (no diagnostics)'
-    & $cExe --diag-digest $tesscEntry
-    if ($LASTEXITCODE -ne 0) {
-        Stop-With 2 "tessc self-check failed (exit $LASTEXITCODE)"
-    }
-    Write-Host 'self-check: no diagnostics'
-
     foreach ($tool in @(
         @('tessc-objdump', 'src/91_objdump.tess'),
         @('tessc-link', 'src/92_link.tess'),
@@ -276,12 +275,75 @@ try {
     }
 
     # ----------------------------------------------------------------
+    # Set 4: tessc -> tessct (the tessc toolchain built in set 3
+    # compiles the tessc project once more). Same two-stage flow as set 3,
+    # but the resource compiler and the linker are the set 3 tessc tools.
+    # ----------------------------------------------------------------
+    Write-Host '==> building tessc project with tessc (tessct*.exe)'
+    $cResExe = Join-Path $cDir 'tessc-res.exe'
+    $cLinkExe = Join-Path $cDir 'tessc-link.exe'
+    Assert-File $cResExe 'tessc resource tool'
+    Assert-File $cLinkExe 'tessc linker'
+    $env:TESS_LINK = $cLinkExe
+
+    $tDir = Join-Path $workDir 'tessct'
+    New-Item -ItemType Directory -Force -Path $tDir | Out-Null
+    $tResObj = Join-Path $tDir 'tessct-res.obj'
+    Push-Location -LiteralPath $tesscDir
+    try {
+        & $cResExe -o $tResObj 'resources/tess.rc'
+        if ($LASTEXITCODE -ne 0) {
+            Stop-With $LASTEXITCODE "tessc-res failed (exit $LASTEXITCODE)"
+        }
+    } finally {
+        Pop-Location
+    }
+    Assert-File $tResObj 'resource compilation output'
+
+    $tExe = Join-Path $tDir 'tessct.exe'
+    & $cExe build --emit-obj --no-link -o $tExe $tesscEntry
+    if ($LASTEXITCODE -ne 0) {
+        Stop-With $LASTEXITCODE "tessc build failed (exit $LASTEXITCODE)"
+    }
+    $tObj = Join-Path $tDir 'tessct.obj'
+    Assert-File $tObj 'tessc build object'
+
+    $tLinkArgs = @('-o', $tExe, '--target', 'x86_64-pc-windows-msvc') + $allowImportArgs +
+        @($tObj, $tResObj, $runtimeArchive)
+    & $cLinkExe @tLinkArgs
+    if ($LASTEXITCODE -ne 0) {
+        Stop-With $LASTEXITCODE "tessc-link failed (exit $LASTEXITCODE)"
+    }
+    if (Test-Path -LiteralPath $tObj -PathType Leaf) {
+        Remove-Item -LiteralPath $tObj -Force
+    }
+    Assert-File $tExe 'tessct link output'
+
+    foreach ($tool in @(
+        @('tessct-objdump', 'src/91_objdump.tess'),
+        @('tessct-link', 'src/92_link.tess'),
+        @('tessct-res', 'src/93_res.tess')
+    )) {
+        $toolOut = Join-Path $tDir ($tool[0] + '.exe')
+        & $cExe build -o $toolOut (Join-Path $tesscDir $tool[1])
+        if ($LASTEXITCODE -ne 0) {
+            Stop-With $LASTEXITCODE "tessc build of $($tool[0]) failed (exit $LASTEXITCODE)"
+        }
+        Assert-File $toolOut "tessc build of $($tool[0])"
+    }
+
+    foreach ($name in @('tessct.exe', 'tessct-link.exe', 'tessct-res.exe', 'tessct-objdump.exe')) {
+        Copy-Item -LiteralPath (Join-Path $tDir $name) -Destination (Join-Path $binDir $name) -Force
+    }
+
+    # ----------------------------------------------------------------
     # Final verification
     # ----------------------------------------------------------------
     $expected = @(
         'tessrc.exe', 'tessrc-link.exe', 'tessrc-res.exe', 'tessrc-objdump.exe',
         'tessrcc.exe', 'tessrcc-link.exe', 'tessrcc-res.exe', 'tessrcc-objdump.exe',
-        'tessc.exe', 'tessc-link.exe', 'tessc-res.exe', 'tessc-objdump.exe'
+        'tessc.exe', 'tessc-link.exe', 'tessc-res.exe', 'tessc-objdump.exe',
+        'tessct.exe', 'tessct-link.exe', 'tessct-res.exe', 'tessct-objdump.exe'
     )
     foreach ($name in $expected) {
         Assert-File (Join-Path $binDir $name) 'build artifact'
