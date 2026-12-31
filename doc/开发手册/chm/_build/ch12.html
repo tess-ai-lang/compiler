@@ -2,12 +2,12 @@
 <html lang="zh-CN">
 <head>
 <meta http-equiv="Content-Type" content="text/html; charset=gbk">
-<title>12. 高级能力：C ABI 动态库、插件与 unsafe - Tess 开发手册（v0.6.28）</title>
+<title>12. 高级能力：C ABI 动态库、插件与 unsafe - Tess 开发手册（v0.6.29）</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div class="nav"><a href="ch11.html">&larr; 11. 测试与调试</a>　|　<a href="index.html">目录</a>　|　<a href="ch13.html">13. 诊断与排障 &rarr;</a></div>
-<div class="doc-header"><div class="doc-title">Tess 开发手册（v0.6.28）</div><div class="doc-sub"><a href="index.html">返回目录</a>　|　第 12 / 15 章</div></div>
+<div class="doc-header"><div class="doc-title">Tess 开发手册（v0.6.29）</div><div class="doc-sub"><a href="index.html">返回目录</a>　|　第 12 / 15 章</div></div>
 <h1><a name="12-高级能力c-abi-动态库插件与-unsafe"></a>12. 高级能力：C ABI 动态库、插件与 unsafe</h1>
 <h2><a name="121-构建-c-abi-动态库"></a>12.1 构建 C ABI 动态库</h2>
 <ol>
@@ -51,7 +51,7 @@ tessc abi diff old.tessabi.json new.tessabi.json</code></pre>
 </ul>
 <h2><a name="122-l2-插件"></a>12.2 L2 插件</h2>
 <ul>
-<li>宿主在 <code>tess.toml</code> 的 <code>[plugins.&lt;别名&gt;]</code> 中声明：<code>abi</code>（指向 <code>&lt;name&gt;.tessabi.json</code>；引用 <code>tlb</code> 时可省略）、<code>source</code>（<code>static</code> 模式使用，或供 <code>dynamic</code> 自动构建）、<code>tlb</code>（v0.6.6，引用预构建 <code>.tlb</code> 专用库，可替代 <code>source</code>/<code>abi</code>）。v0.6.7 起移除 <code>path</code> 字段，出现报 <code>E9004 unknown key</code>；<code>dynamic</code> 模式只接受 <code>source</code> 或 <code>tlb</code>；v0.6.10 起另允许 <code>output</code>（输出目录），v0.6.11 起另允许 <code>export</code>（依赖导出方式）；v0.6.21 起 <code>[build]</code> 允许 <code>plugin-dirs</code>（外部插件目录清单），v0.6.22 起 <code>[package]</code> 允许 <code>plugins_dir</code>（全局插件目录），v0.6.23 起 <code>[build]</code> 允许 <code>copy</code>（复制文件清单），v0.6.28 起 <code>[build]</code> 与 <code>[plugins.&lt;别名&gt;]</code> 允许 <code>ignore-os</code>（跳过 <code>.tlb</code> 归档目标 OS 校验）。</li>
+<li>宿主在 <code>tess.toml</code> 的 <code>[plugins.&lt;别名&gt;]</code> 中声明：<code>abi</code>（指向 <code>&lt;name&gt;.tessabi.json</code>；引用 <code>tlb</code> 时可省略）、<code>source</code>（<code>static</code> 模式使用，或供 <code>dynamic</code> 自动构建）、<code>tlb</code>（v0.6.6，引用预构建 <code>.tlb</code> 专用库，可替代 <code>source</code>/<code>abi</code>）。v0.6.7 起移除 <code>path</code> 字段，出现报 <code>E9004 unknown key</code>；<code>dynamic</code> 模式只接受 <code>source</code> 或 <code>tlb</code>；v0.6.10 起另允许 <code>output</code>（输出目录），v0.6.11 起另允许 <code>export</code>（依赖导出方式）；v0.6.21 起 <code>[build]</code> 允许 <code>plugin-dirs</code>（外部插件目录清单），v0.6.22 起 <code>[package]</code> 允许 <code>plugins_dir</code>（全局插件目录），v0.6.23 起 <code>[build]</code> 允许 <code>copy</code>（复制文件清单），v0.6.28 起 <code>[build]</code> 与 <code>[plugins.&lt;别名&gt;]</code> 允许 <code>ignore-os</code>（跳过 <code>.tlb</code> 归档目标 OS 校验），v0.6.29 起 <code>[build]</code> 支持按目标三元组覆盖的子表 <code>[build.&lt;目标三元组&gt;]</code>（见下文专节）。</li>
 <li>宿主源码写 <code>import plugin::&lt;别名&gt;;</code> 后按普通模块调用插件函数；失败经 <code>Result</code> 的 <code>R11xx</code> 传播。</li>
 <li>两种构建模式（同一构建不得混用）：</li>
 </ul>
@@ -154,6 +154,31 @@ ignore-os = true                 # 仅对 math 插件生效（与全局任一为 true 即生效�
 <li>生效范围：仅跳过已声明插件 <code>.tlb</code> 归档元数据的目标 OS 校验，使 <code>static</code> 宿主可以解包另一 OS 构建的 <code>.tlb</code> 并按归档内打包的 <code>.tess</code> 源码以宿主目标重新编译。</li>
 <li><code>dynamic</code> 模式由 <code>.tlb</code> 的 <code>plugin.mb</code> 重建动态库时仍要求归档目标与宿主一致，<code>ignore-os</code> 不跳过该检查。</li>
 <li>Rust 参考端 <code>tessrc</code> 与自举端 <code>tessc</code> 行为一致（含独立 <code>.tlb</code> 构建与宿主消费路径）。</li>
+</ul>
+<h2><a name="按目标三元组覆盖-buildbuild目标三元组v0629"></a>按目标三元组覆盖 <code>[build]</code>：<code>[build.&lt;目标三元组&gt;]</code>（v0.6.29）</h2>
+<p>同一项目需要按操作系统使用不同构建配置时，可写以目标三元组命名的 <code>[build]</code> 子表，键名与 <code>[build]</code> 完全一致（<code>plugin-mode</code>、<code>plugin-output</code>、<code>plugin-dirs</code>、<code>copy</code>、<code>ignore-os</code>）：</p>
+<pre><code class="language-toml">[build]
+plugin-mode = "static"
+plugin-output = "out/base"
+plugin-dirs = ["base/plugins"]
+copy = [{ from = "assets/base.txt", to = "base.txt" }]
+ignore-os = true
+
+[build.x86_64-pc-windows-msvc]
+plugin-output = "out/win64"
+plugin-dirs = ["win/plugins"]
+ignore-os = false                # 显式 false 覆盖基础 true
+
+[build.x86_64-unknown-linux-gnu]
+plugin-dirs = []                 # 显式空数组清空基础列表</code></pre>
+<ul>
+<li>仅识别两个受支持的目标三元组 <code>x86_64-pc-windows-msvc</code> 与 <code>x86_64-unknown-linux-gnu</code>；其它表名（如 <code>[build.windows]</code>、<code>[build.macos]</code>）报 <code>E9004</code>（<code>unknown table \</code>[build.&lt;名字&gt;]\<code>; supported targets are \</code>x86_64-pc-windows-msvc\<code> and \</code>x86_64-unknown-linux-gnu\<code></code>）。</li>
+<li>生效目标按 <code>--target</code> 三元组选择，未指定时为宿主三元组；<code>build</code>、<code>run</code>、<code>check</code>、<code>abi</code> 均按所选目标合并有效配置；独立插件库 <code>.tlb</code> 构建（<code>--plugin-mode=... &lt;源文件&gt;</code>）按宿主目标合并。</li>
+<li>合并语义为<strong>字段级覆盖</strong>：目标表未写的字段回退基础 <code>[build]</code>；数组字段（<code>plugin-dirs</code>、<code>copy</code>）一旦在目标表出现即整体替换基础数组（包括显式空数组 <code>[]</code> 清空）；<code>ignore-os</code> 以显式值覆盖基础值（<code>false</code> 可覆盖基础 <code>true</code>）。</li>
+<li>无基础 <code>[build]</code> 时目标表单独生效（仅所选目标的表参与合并）；未命中所选目标时保持基础 <code>[build]</code> 原样。</li>
+<li>目标表内诊断沿用基础 <code>[build]</code> 规则并以完整表名标注：未知键、非布尔 <code>ignore-os</code> 报 <code>E9004</code>（如 <code></code> <code>[build.x86_64-pc-windows-msvc] ignore-os</code> must be <code>true</code> or <code>false</code> <code></code>），非法 <code>plugin-mode</code> 报 <code>E9008</code>，非法路径（<code>plugin-output</code>、<code>plugin-dirs</code>、<code>copy</code> 等）报 <code>E9007</code>。</li>
+<li>跨目标构建带插件桥接仍按既有规则报 <code>E4020</code>（v0.6.29 未放开）。</li>
+<li>Rust 参考端 <code>tessrc</code> 与自举端 <code>tessc</code> 行为一致。</li>
 </ul>
 <h2><a name="123-动态库加载stddynlib"></a>12.3 动态库加载：<code>std::dynlib</code></h2>
 <pre><code class="language-tess">import std::dynlib;

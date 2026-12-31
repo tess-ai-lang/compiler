@@ -128,8 +128,8 @@
   <param name="Local" value="ch14.html#1412-交叉编译到另一操作系统v064">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
-  <param name="Name" value="14.13 `.tlb` 预构建插件库（v0.6.6 / v0.6.7 / v0.6.21 / v0.6.22 / v0.6.23 / v0.6.28）">
-  <param name="Local" value="ch14.html#1413-tlb-预构建插件库v066--v067--v0621--v0622--v0623--v0628">
+  <param name="Name" value="14.13 `.tlb` 预构建插件库（v0.6.6 / v0.6.7 / v0.6.21 / v0.6.22 / v0.6.23 / v0.6.28 / v0.6.29）">
+  <param name="Local" value="ch14.html#1413-tlb-预构建插件库v066--v067--v0621--v0622--v0623--v0628--v0629">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
   <param name="Name" value="14.2 参数解析与退出码">
@@ -656,6 +656,10 @@
   <param name="Local" value="index.html">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
+  <param name="Name" value="tessrc">
+  <param name="Local" value="ch01.html#1-快速开始">
+  </OBJECT>
+<LI> <OBJECT type="text/sitemap">
   <param name="Name" value="test">
   <param name="Local" value="ch03.html#3-词法与基础语法">
   </OBJECT>
@@ -706,6 +710,10 @@
 <LI> <OBJECT type="text/sitemap">
   <param name="Name" value="导入白名单透传（v0.6.9）">
   <param name="Local" value="ch12.html#导入白名单透传v069">
+  </OBJECT>
+<LI> <OBJECT type="text/sitemap">
+  <param name="Name" value="按目标三元组覆盖 `[build]`：`[build.&lt;目标三元组&gt;]`（v0.6.29）">
+  <param name="Local" value="ch12.html#按目标三元组覆盖-buildbuild目标三元组v0629">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
   <param name="Name" value="插件间依赖（v0.6.11 / v0.6.12）">
