@@ -2703,7 +2703,7 @@ pub fn main() -> Unit {
             host_output = with_exe_for_target(host_output, host_target_triple());
         }
         let host_output_dir = path::dirname(host_output);
-        var setup = plugin_setup(manifest_path, manifest != "", plugin_mode, json, digest, roots, link_args, emit_asm, true, host_output_dir);
+        var setup = plugin_setup(manifest_path, manifest != "", plugin_mode, json, digest, roots, link_args, emit_asm, true, host_output_dir, cli_target);
         if (setup.status != 0) {
             cli::exit(setup.status);
             return;
@@ -2745,7 +2745,7 @@ pub fn main() -> Unit {
             cli::exit(2);
             return;
         }
-        var run_setup = plugin_setup(manifest_path, manifest != "", plugin_mode, json, digest, roots, link_args, emit_asm, true, "");
+        var run_setup = plugin_setup(manifest_path, manifest != "", plugin_mode, json, digest, roots, link_args, emit_asm, true, "", cli_target);
         if (run_setup.status != 0) {
             cli::exit(run_setup.status);
             return;
@@ -2815,7 +2815,7 @@ pub fn main() -> Unit {
     }
     var check_setup = plugin_setup_empty();
     if (!syntax_only) {
-        check_setup = plugin_setup(manifest_path, manifest != "", "", json, digest, roots, link_args, false, false, "");
+        check_setup = plugin_setup(manifest_path, manifest != "", "", json, digest, roots, link_args, false, false, "", cli_target);
         if (check_setup.status != 0) {
             cli::exit(check_setup.status);
             return;
@@ -2953,8 +2953,8 @@ pub fn abi_load_project(manifest_path: String, json: Bool, digest: Bool) -> abi:
         }
     }
     var manifest_diags: [tok::Diagnostic] = [];
-    let manifest = abi::abi_parse_manifest(manifest_source, &var manifest_diags);
-    let structural = abi_structural_diags(manifest);
+    let raw_manifest = abi::abi_parse_manifest(manifest_source, &var manifest_diags);
+    let structural = abi_structural_diags(raw_manifest);
     var si = 0;
     while (si < structural.len()) {
         manifest_diags.push(structural[si]);
@@ -2965,6 +2965,7 @@ pub fn abi_load_project(manifest_path: String, json: Bool, digest: Bool) -> abi:
         print_diagnostics(manifest_path, manifest_diags, json, digest);
         return none;
     }
+    let manifest = abi::abi_manifest_for_target(raw_manifest, host_target_triple());
     let dir = path::dirname(manifest_path);
     var root_path = manifest.root;
     if (dir != "" && dir != ".") {
@@ -3295,6 +3296,7 @@ pub fn plugin_contract_manifest(spec: abi::AbiPluginSpec) -> abi::AbiManifest {
         copy_items: [],
         ignore_os: false,
         has_build: false,
+        build_overrides: [],
     };
 }
 
@@ -3854,6 +3856,7 @@ pub fn plugin_setup(
     emit_asm: Bool,
     build_libs: Bool,
     host_output_dir: String,
+    selected_target: String,
 ) -> PluginHostSetup {
     var setup = plugin_setup_empty();
     var path_text = manifest_path;
@@ -3879,13 +3882,19 @@ pub fn plugin_setup(
             return setup;
         }
     }
+    // v0.6.29: resolve `[build.<target>]` for the selected target (default host).
+    var merged_target = selected_target;
+    if (merged_target == "") {
+        merged_target = host_target_triple();
+    }
     var manifest_diags: [tok::Diagnostic] = [];
-    let manifest = abi::abi_parse_manifest(source, &var manifest_diags);
+    let raw_manifest = abi::abi_parse_manifest(source, &var manifest_diags);
     if (manifest_diags.len() > 0) {
         print_diagnostics(path_text, diagx::sort_diagnostics(manifest_diags), json, digest);
         setup.status = 1;
         return setup;
     }
+    let manifest = abi::abi_manifest_for_target(raw_manifest, merged_target);
     // v0.6.23: keep the manifest directory and `[build] copy` list even when
     // there are no `[plugins]` entries.
     setup.manifest_dir = path::dirname(path_text);
@@ -5302,8 +5311,8 @@ pub fn plugin_build_tlb_from_lib(manifest_path: String, manifest_dir: String,
         }
     }
     var manifest_diags: [tok::Diagnostic] = [];
-    let manifest = abi::abi_parse_manifest(manifest_source, &var manifest_diags);
-    let structural = abi_structural_diags(manifest);
+    let raw_manifest = abi::abi_parse_manifest(manifest_source, &var manifest_diags);
+    let structural = abi_structural_diags(raw_manifest);
     var si = 0;
     while (si < structural.len()) {
         manifest_diags.push(structural[si]);
@@ -5314,6 +5323,7 @@ pub fn plugin_build_tlb_from_lib(manifest_path: String, manifest_dir: String,
         print_diagnostics(manifest_path, manifest_diags, json, digest);
         return 1;
     }
+    let manifest = abi::abi_manifest_for_target(raw_manifest, target);
     let dir = path::dirname(manifest_path);
     if (!copy_manifest_validate(dir, manifest.copy_items)) {
         return 2;
@@ -5572,11 +5582,12 @@ pub fn plugin_library_build_command(path: String, manifest_path: String,
         }
     }
     var manifest_diags: [tok::Diagnostic] = [];
-    let manifest = abi::abi_parse_manifest(source, &var manifest_diags);
+    let raw_manifest = abi::abi_parse_manifest(source, &var manifest_diags);
     if (manifest_diags.len() > 0) {
         // The regular plugin setup path reports manifest diagnostics once.
         return -1;
     }
+    let manifest = abi::abi_manifest_for_target(raw_manifest, host_target_triple());
     var mode = "dynamic";
     if (cli_mode != "") {
         mode = cli_mode;
@@ -5599,7 +5610,7 @@ pub fn plugin_library_build_command(path: String, manifest_path: String,
     if (matched_alias != "") {
         // v0.6.22: standalone plugin library builds accept both `dynamic` and
         // `static`; `plugin_setup` rejects `export = "dynamic"` under static.
-        var setup = plugin_setup(path_text, true, cli_mode, json, digest, roots, [], false, false, "");
+        var setup = plugin_setup(path_text, true, cli_mode, json, digest, roots, [], false, false, "", "");
         if (setup.status != 0) {
             return setup.status;
         }

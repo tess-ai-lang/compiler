@@ -749,6 +749,7 @@ pub fn contract_manifest(alias: &str, contract: &Contract) -> Manifest {
                 .collect(),
         }),
         build: None,
+        build_targets: Vec::new(),
         plugins: Vec::new(),
     }
 }

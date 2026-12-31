@@ -233,6 +233,9 @@ plugin-dirs = ["../shared/plugins"] # v0.6.21：可选，外部插件目录清�
 copy = [{ from = "assets/data.txt", to = "data/data.txt" }] # v0.6.23：可选，构建产物生成后按清单复制文件到输出目录
 ignore-os = true                   # v0.6.28：可选，跳过所有已声明插件的目标 OS 校验
 
+[build.x86_64-pc-windows-msvc]     # v0.6.29：可选，按目标三元组覆盖 [build] 配置
+plugin-output = "out/win64"        # 未写的字段回退 [build]；数组字段整体替换
+
 [plugins.math]
 abi = "dist/math/math.tessabi.json"  # 两种模式均必需（引用 tlb 时可省略）
 source = "plugins/math/src/math.tess" # static 必需；dynamic 可用于自动构建
@@ -274,6 +277,8 @@ v0.6.7 起插件库不再要求 `main`：当输入 `.tess` 文件对应清单 `[
 自 v0.6.23 起 `[build] copy = [{ from = "assets/data.txt", to = "data/data.txt" }]` 声明复制文件清单：每个条目为内联表 `{ from = "...", to = "..." }`，`from` 相对 `tess.toml` 所在目录、`to` 相对输出目录（完整目标文件路径，父目录自动创建）；两者不得为空、不得为绝对路径、含 `..` 或盘符，否则报 `E9007`；未知键报 `E9004`。清单在 `build`、`run`、`build --lib` 以及独立/动态插件库构建成功后执行复制（`run` 无 `-o` 时复制到清单目录，否则复制到 `-o` 所在目录）；仅支持单文件条目（不含目录/通配符），源文件缺失或复制失败报 `E9007`（退出码 2）且不产出构建产物。
 
 自 v0.6.28 起 `[plugins.<别名>] ignore-os = true`（或全局 `[build] ignore-os = true`，任一为真即生效）跳过已声明插件 `.tlb` 归档的目标 OS 校验，使 static 宿主可在另一操作系统上消费归档并按其打包源码以宿主目标重新编译。非布尔值报 `E9004`（`` `[build] ignore-os` must be `true` or `false` `` / ``plugin `<别名>` `ignore-os` must be `true` or `false` ``）。仅跳过归档元数据的目标校验；dynamic 插件库仍要求归档目标与宿主一致。Rust 参考端 `tessrc` 与自举端 `tessc` 行为一致。
+
+自 v0.6.29 起 `tess.toml` 支持按目标操作系统区分 `[build]` 配置：以目标三元组命名子表 `[build.x86_64-pc-windows-msvc]` / `[build.x86_64-unknown-linux-gnu]`，键名与 `[build]` 一致（`plugin-mode`/`plugin-output`/`plugin-dirs`/`copy`/`ignore-os`）。配置按目标 OS 生效（`--target` 三元组，未指定时为宿主三元组）；合并语义为字段级覆盖——目标表未写字段回退基础 `[build]`，数组字段（`plugin-dirs`/`copy`）一旦在目标表出现则整体替换（包括显式空数组），`ignore-os` 显式为 `false` 时覆盖基础 `true`。仅识别受支持的两个目标三元组，其余表名报 `E9004`（`unknown table ...; supported targets are ...`）；目标表内未知键 `E9004`、非法 `plugin-mode` `E9008`、非法路径 `E9007`、非布尔 `ignore-os` `E9004` 与基础 `[build]` 一致。Rust 参考端 `tessrc` 与自举端 `tessc` 行为一致。
 
 自 v0.6.16 起 MIR 后端回收新分配的 `String` 值（`+` 拼接、`format` 中间片段与参数转换、`trim`/`to_upper`/`to_lower`/`to_string`、`std::string::byte_slice`、`std::json::stringify` 等临时值在使用、丢弃或重赋值时释放）；自有 `String` 局部变量在作用域退出/`return`/`break`/`continue`/重赋值时释放，函数级别名预扫描对可能被别名的变量保持泄漏安全（不悬垂），插件桥接 `__tess_ffi_*` 返回的 `Result` 块按新鲜对象回收。Win64 大栈帧探测补齐末页访问，COFF 单节重定位超过 65,535 条时使用标准溢出编码（`IMAGE_SCN_LNK_NRELOC_OVFL`）。
 

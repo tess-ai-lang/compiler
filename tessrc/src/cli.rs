@@ -530,6 +530,10 @@ fn load_plugin_defs(options: &Options) -> Result<LoadedPlugins, String> {
                 failed: true,
             });
         }
+        // v0.6.29: apply the `[build.<target>]` override for the selected target.
+        let manifest = manifest.for_target(
+            crate::target::TargetSpec::resolve(options.target.as_deref())?.triple,
+        );
         // v0.6.23: keep the manifest on the context even without `[plugins]`
         // so `[build] copy` works for ordinary builds and runs.
         ctx.manifest_dir = Some(manifest_dir.clone());
@@ -1711,6 +1715,9 @@ fn try_build_plugin_library(
         // Let the regular build path report manifest diagnostics once.
         return Ok(None);
     }
+    // v0.6.29: apply the `[build.<target>]` override; plugin libraries are
+    // host-targeted (mirrors the self-hosted `tessc`).
+    let manifest = manifest.for_target(crate::plugin::target_triple());
     let manifest_dir = manifest_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -1983,6 +1990,9 @@ fn build_plugin_library_from_lib(
     let Some(manifest) = manifest else {
         return Err(format!("invalid manifest: {manifest_display}"));
     };
+    // v0.6.29: apply the `[build.<target>]` override; plugin libraries are
+    // host-targeted (mirrors the self-hosted `tessc`).
+    let manifest = manifest.for_target(crate::plugin::target_triple());
     let manifest_dir = manifest_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -4080,8 +4090,13 @@ fn load_lib_project_with_plugins(
         package_plugins_dir: None,
         lib: None,
         build: None,
+        build_targets: Vec::new(),
         plugins: Vec::new(),
     });
+    let manifest = manifest.for_target(crate::target::TargetSpec::resolve(
+        options.target.as_deref(),
+    )?
+    .triple);
     let manifest_dir = manifest_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

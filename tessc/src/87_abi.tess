@@ -14,6 +14,7 @@ import "10_token.tess" as tok;
 import "15_ast.tess" as ast;
 import "50_json.tess" as jsonout;
 import "70_sema.tess" as sema;
+import "120_target.tess" as target;
 import std::string;
 
 pub struct AbiTy {
@@ -56,6 +57,23 @@ pub struct AbiCopyItem {
     pub var to: String,
 }
 
+/// v0.6.29: `[build.<target-triple>]` override; `has_*` distinguishes an
+/// explicitly written field from an absent one (mirrors Rust `BuildOverride`).
+pub struct AbiBuildOverride {
+    pub var target: String,
+    pub var has_plugin_mode: Bool,
+    pub var plugin_mode: String,
+    pub var has_plugin_output: Bool,
+    pub var plugin_output: String,
+    pub var has_plugin_dirs: Bool,
+    pub var plugin_dirs: [String],
+    pub var has_copy: Bool,
+    pub var copy_items: [AbiCopyItem],
+    pub var has_ignore_os: Bool,
+    pub var ignore_os: Bool,
+    pub var line: Int,
+}
+
 pub struct AbiManifest {
     pub var package_name: String,
     pub var package_version: String,
@@ -74,6 +92,7 @@ pub struct AbiManifest {
     pub var copy_items: [AbiCopyItem],
     pub var ignore_os: Bool,
     pub var has_build: Bool,
+    pub var build_overrides: [AbiBuildOverride],
 }
 
 pub struct AbiExport {
@@ -484,6 +503,10 @@ pub fn abi_parse_manifest(text: String, diags: &var [tok::Diagnostic]) -> AbiMan
         if (name.starts_with("plugins.")) {
             known = true;
         }
+        // v0.6.29: `[build.<target-triple>]` tables are validated below.
+        if (name.starts_with("build.")) {
+            known = true;
+        }
         if (name == "dependencies") {
             known = true;
         }
@@ -653,16 +676,128 @@ pub fn abi_parse_manifest(text: String, diags: &var [tok::Diagnostic]) -> AbiMan
     }
     match (abi_find_entry(entries, "build", "plugin-dirs")) {
         case some(e) => {
-            plugin_dirs = abi_parse_string_array(e.value, diags, e.line, e.col);
+            plugin_dirs = abi_parse_string_array(e.value, diags, e.line, e.col, "build");
         }
         case none => {}
     }
     // v0.6.23: `[build] copy = [{ from = "...", to = "..." }]`.
     match (abi_find_entry(entries, "build", "copy")) {
         case some(e) => {
-            copy_items = abi_parse_copy_array(e.value, diags, e.line, e.col);
+            copy_items = abi_parse_copy_array(e.value, diags, e.line, e.col, "build");
         }
         case none => {}
+    }
+
+    // v0.6.29: `[build.<target-triple>]` per-target overrides.
+    var build_overrides: [AbiBuildOverride] = [];
+    t = 0;
+    while (t < tables.len()) {
+        let name = tables[t];
+        if (name.starts_with("build.")) {
+            let target_name = string::byte_slice(name, 6, name.len()).trim();
+            if (!target::target_known(target_name)) {
+                diags.push(abi_error("E9004",
+                    "unknown table `[" + name + "]`; supported targets are `"
+                        + target::TARGET_LINUX_X86_64 + "` and `"
+                        + target::TARGET_WINDOWS_X86_64 + "`",
+                    table_lines[t], 1));
+            } else {
+                var over_plugin_mode = "";
+                var over_plugin_output = "";
+                var over_plugin_dirs: [String] = [];
+                var over_copy: [AbiCopyItem] = [];
+                var over_ignore_os = false;
+                var has_mode = false;
+                var has_output = false;
+                var has_dirs = false;
+                var has_copy = false;
+                var has_ignore_os = false;
+                var ek = 0;
+                while (ek < entries.len()) {
+                    if (entries[ek].table == name) {
+                        let k = entries[ek].key;
+                        if (k != "plugin-mode" && k != "plugin-output" && k != "plugin-dirs"
+                            && k != "copy" && k != "ignore-os") {
+                            diags.push(abi_error("E9004",
+                                "unknown key `" + k + "` in `[" + name + "]`",
+                                entries[ek].line, entries[ek].col));
+                        }
+                    }
+                    ek = ek + 1;
+                }
+                match (abi_find_entry(entries, name, "ignore-os")) {
+                    case some(e) => {
+                        has_ignore_os = true;
+                        if (e.value == "true") {
+                            over_ignore_os = true;
+                        } else if (e.value != "false") {
+                            diags.push(abi_error("E9004",
+                                "`[" + name + "] ignore-os` must be `true` or `false`",
+                                e.line, e.col));
+                        }
+                    }
+                    case none => {}
+                }
+                match (abi_find_entry(entries, name, "plugin-mode")) {
+                    case some(e) => {
+                        has_mode = true;
+                        over_plugin_mode = abi_unquote(e.value);
+                        if (over_plugin_mode != "dynamic" && over_plugin_mode != "static") {
+                            diags.push(abi_error("E9008",
+                                "`[" + name + "] plugin-mode` must be `dynamic` or `static`, found `"
+                                    + over_plugin_mode + "`", e.line, e.col));
+                        }
+                    }
+                    case none => {}
+                }
+                match (abi_find_entry(entries, name, "plugin-output")) {
+                    case some(e) => {
+                        has_output = true;
+                        if (e.value.starts_with("\"")) {
+                            over_plugin_output = abi_unquote(e.value);
+                        }
+                        if (over_plugin_output == "" || over_plugin_output.starts_with("/")
+                            || over_plugin_output.starts_with("\\")
+                            || over_plugin_output.contains("..")) {
+                            diags.push(abi_error("E9007",
+                                "`[" + name + "] plugin-output` `" + over_plugin_output
+                                    + "` must be a relative directory that does not escape its directory",
+                                e.line, e.col));
+                        }
+                    }
+                    case none => {}
+                }
+                match (abi_find_entry(entries, name, "plugin-dirs")) {
+                    case some(e) => {
+                        has_dirs = true;
+                        over_plugin_dirs = abi_parse_string_array(e.value, diags, e.line, e.col, name);
+                    }
+                    case none => {}
+                }
+                match (abi_find_entry(entries, name, "copy")) {
+                    case some(e) => {
+                        has_copy = true;
+                        over_copy = abi_parse_copy_array(e.value, diags, e.line, e.col, name);
+                    }
+                    case none => {}
+                }
+                build_overrides.push(AbiBuildOverride {
+                    target: target_name,
+                    has_plugin_mode: has_mode,
+                    plugin_mode: over_plugin_mode,
+                    has_plugin_output: has_output,
+                    plugin_output: over_plugin_output,
+                    has_plugin_dirs: has_dirs,
+                    plugin_dirs: over_plugin_dirs,
+                    has_copy: has_copy,
+                    copy_items: over_copy,
+                    has_ignore_os: has_ignore_os,
+                    ignore_os: over_ignore_os,
+                    line: table_lines[t],
+                });
+            }
+        }
+        t = t + 1;
     }
 
     // Plugin sections.
@@ -829,7 +964,41 @@ pub fn abi_parse_manifest(text: String, diags: &var [tok::Diagnostic]) -> AbiMan
         copy_items: copy_items,
         ignore_os: build_ignore_os,
         has_build: has_build,
+        build_overrides: build_overrides,
     };
+}
+
+/// v0.6.29: resolve `[build]` for `target`: base values merged field by field
+/// with the matching `[build.<target>]` override (mirrors Rust
+/// `Manifest::for_target`). Arrays (`plugin-dirs`/`copy`) replace the base
+/// array when present in the override.
+pub fn abi_manifest_for_target(manifest: AbiManifest, target: String) -> AbiManifest {
+    var resolved = manifest;
+    var i = 0;
+    while (i < manifest.build_overrides.len()) {
+        let over = manifest.build_overrides[i];
+        if (over.target == target) {
+            if (over.has_plugin_mode) {
+                resolved.plugin_mode = over.plugin_mode;
+            }
+            if (over.has_plugin_output) {
+                resolved.plugin_output = over.plugin_output;
+            }
+            if (over.has_plugin_dirs) {
+                resolved.plugin_dirs = over.plugin_dirs;
+            }
+            if (over.has_copy) {
+                resolved.copy_items = over.copy_items;
+            }
+            if (over.has_ignore_os) {
+                resolved.ignore_os = over.ignore_os;
+            }
+            resolved.has_build = true;
+            return resolved;
+        }
+        i = i + 1;
+    }
+    return resolved;
 }
 
 /// v0.6.28: effective `ignore-os` for one declared plugin: plugin-level
@@ -853,13 +1022,13 @@ pub fn abi_plugin_ignore_os(manifest: AbiManifest, alias: String) -> Bool {
 /// the Rust `E9007` diagnostics for non-array values, non-string elements and
 /// empty entries.
 pub fn abi_parse_string_array(raw: String, diags: &var [tok::Diagnostic],
-    line: Int, col: Int) -> [String] {
+    line: Int, col: Int, label: String) -> [String] {
     var out: [String] = [];
     let trimmed = raw.trim();
     let chars = trimmed.chars();
     if (!trimmed.starts_with("[") || !trimmed.ends_with("]") || chars.len() < 2) {
         diags.push(abi_error("E9007",
-            "`[build] plugin-dirs` must be an array of directory strings", line, col));
+            "`[" + label + "] plugin-dirs` must be an array of directory strings", line, col));
         return out;
     }
     var i = 1;
@@ -913,7 +1082,7 @@ pub fn abi_parse_string_array(raw: String, diags: &var [tok::Diagnostic],
         }
         if (text == "") {
             diags.push(abi_error("E9007",
-                "`[build] plugin-dirs` entries must be non-empty directory paths",
+                "`[" + label + "] plugin-dirs` entries must be non-empty directory paths",
                 line, col));
         } else {
             out.push(text);
@@ -932,7 +1101,7 @@ pub fn abi_parse_string_array(raw: String, diags: &var [tok::Diagnostic],
     }
     if (!valid) {
         diags.push(abi_error("E9007",
-            "`[build] plugin-dirs` must be an array of directory strings", line, col));
+            "`[" + label + "] plugin-dirs` must be an array of directory strings", line, col));
         return [];
     }
     return out;
@@ -942,13 +1111,13 @@ pub fn abi_parse_string_array(raw: String, diags: &var [tok::Diagnostic],
 /// tables (v0.6.23). Mirrors the Rust `E9004`/`E9007` diagnostics for the
 /// copy manifest.
 pub fn abi_parse_copy_array(raw: String, diags: &var [tok::Diagnostic],
-    line: Int, col: Int) -> [AbiCopyItem] {
+    line: Int, col: Int, label: String) -> [AbiCopyItem] {
     var out: [AbiCopyItem] = [];
     let trimmed = raw.trim();
     let chars = trimmed.chars();
     if (!trimmed.starts_with("[") || !trimmed.ends_with("]") || chars.len() < 2) {
         diags.push(abi_error("E9007",
-            "`[build] copy` must be an array of `{ from = \"...\", to = \"...\" }` entries",
+            "`[" + label + "] copy` must be an array of `{ from = \"...\", to = \"...\" }` entries",
             line, col));
         return out;
     }
@@ -1006,11 +1175,11 @@ pub fn abi_parse_copy_array(raw: String, diags: &var [tok::Diagnostic],
             if (i >= end || chars[i] != "\"") {
                 if (key == "from" || key == "to") {
                     diags.push(abi_error("E9007",
-                        "`[build] copy` `" + key + "` must be a string", line, col));
+                        "`[" + label + "] copy` `" + key + "` must be a string", line, col));
                     entry_ok = false;
                 } else if (key != "") {
                     diags.push(abi_error("E9004",
-                        "unknown key `" + key + "` in `[build] copy`", line, col));
+                        "unknown key `" + key + "` in `[" + label + "] copy`", line, col));
                     entry_ok = false;
                 } else {
                     valid = false;
@@ -1075,7 +1244,7 @@ pub fn abi_parse_copy_array(raw: String, diags: &var [tok::Diagnostic],
                 break;
             } else {
                 diags.push(abi_error("E9004",
-                    "unknown key `" + key + "` in `[build] copy`", line, col));
+                    "unknown key `" + key + "` in `[" + label + "] copy`", line, col));
                 entry_ok = false;
             }
             while (i < end && (chars[i] == " " || chars[i] == "\t")) {
@@ -1101,24 +1270,24 @@ pub fn abi_parse_copy_array(raw: String, diags: &var [tok::Diagnostic],
             var entry_valid = true;
             if (!has_from) {
                 diags.push(abi_error("E9007",
-                    "`[build] copy` entry requires `from`", line, col));
+                    "`[" + label + "] copy` entry requires `from`", line, col));
                 entry_valid = false;
             } else if (from == "" || from.starts_with("/") || from.starts_with("\\")
                 || from.contains("..") || from.contains(":")) {
                 diags.push(abi_error("E9007",
-                    "`[build] copy` `from` `" + from
+                    "`[" + label + "] copy` `from` `" + from
                         + "` must be a relative path that does not escape its directory",
                     line, col));
                 entry_valid = false;
             }
             if (!has_to) {
                 diags.push(abi_error("E9007",
-                    "`[build] copy` entry requires `to`", line, col));
+                    "`[" + label + "] copy` entry requires `to`", line, col));
                 entry_valid = false;
             } else if (to == "" || to.starts_with("/") || to.starts_with("\\")
                 || to.contains("..") || to.contains(":")) {
                 diags.push(abi_error("E9007",
-                    "`[build] copy` `to` `" + to
+                    "`[" + label + "] copy` `to` `" + to
                         + "` must be a relative path that does not escape its directory",
                     line, col));
                 entry_valid = false;
@@ -1137,7 +1306,7 @@ pub fn abi_parse_copy_array(raw: String, diags: &var [tok::Diagnostic],
     }
     if (!valid) {
         diags.push(abi_error("E9007",
-            "`[build] copy` must be an array of `{ from = \"...\", to = \"...\" }` entries",
+            "`[" + label + "] copy` must be an array of `{ from = \"...\", to = \"...\" }` entries",
             line, col));
         return [];
     }
