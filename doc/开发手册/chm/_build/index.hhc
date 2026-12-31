@@ -4,7 +4,7 @@
 </HEAD><BODY>
 <UL>
 <LI> <OBJECT type="text/sitemap">
-  <param name="Name" value="Tess 开发手册（v0.6.23）">
+  <param name="Name" value="Tess 开发手册（v0.6.28）">
   <param name="Local" value="index.html">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
@@ -339,6 +339,10 @@
   <param name="Local" value="ch12.html#导入白名单透传v069">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
+  <param name="Name" value="跨 OS 消费 `.tlb`：`ignore-os`（v0.6.28）">
+  <param name="Local" value="ch12.html#跨-os-消费-tlbignore-osv0628">
+  </OBJECT>
+<LI> <OBJECT type="text/sitemap">
   <param name="Name" value="12.3 动态库加载：`std::dynlib`">
   <param name="Local" value="ch12.html#123-动态库加载stddynlib">
   </OBJECT>
@@ -431,8 +435,8 @@
   <param name="Local" value="ch14.html#1412-交叉编译到另一操作系统v064">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
-  <param name="Name" value="14.13 `.tlb` 预构建插件库（v0.6.6 / v0.6.7 / v0.6.21 / v0.6.22 / v0.6.23）">
-  <param name="Local" value="ch14.html#1413-tlb-预构建插件库v066--v067--v0621--v0622--v0623">
+  <param name="Name" value="14.13 `.tlb` 预构建插件库（v0.6.6 / v0.6.7 / v0.6.21 / v0.6.22 / v0.6.23 / v0.6.28）">
+  <param name="Local" value="ch14.html#1413-tlb-预构建插件库v066--v067--v0621--v0622--v0623--v0628">
   </OBJECT>
 </UL>
 <LI> <OBJECT type="text/sitemap">

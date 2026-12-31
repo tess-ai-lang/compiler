@@ -128,8 +128,8 @@
   <param name="Local" value="ch14.html#1412-交叉编译到另一操作系统v064">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
-  <param name="Name" value="14.13 `.tlb` 预构建插件库（v0.6.6 / v0.6.7 / v0.6.21 / v0.6.22 / v0.6.23）">
-  <param name="Local" value="ch14.html#1413-tlb-预构建插件库v066--v067--v0621--v0622--v0623">
+  <param name="Name" value="14.13 `.tlb` 预构建插件库（v0.6.6 / v0.6.7 / v0.6.21 / v0.6.22 / v0.6.23 / v0.6.28）">
+  <param name="Local" value="ch14.html#1413-tlb-预构建插件库v066--v067--v0621--v0622--v0623--v0628">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
   <param name="Name" value="14.2 参数解析与退出码">
@@ -504,6 +504,10 @@
   <param name="Local" value="ch03.html#3-词法与基础语法">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
+  <param name="Name" value="false">
+  <param name="Local" value="ch04.html#4-类型系统">
+  </OBJECT>
+<LI> <OBJECT type="text/sitemap">
   <param name="Name" value="fixes">
   <param name="Local" value="ch09.html#9-使用-tessc-编译与工具链">
   </OBJECT>
@@ -588,6 +592,10 @@
   <param name="Local" value="ch10.html#10-多文件项目与模块">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
+  <param name="Name" value="PATH">
+  <param name="Local" value="ch01.html#1-快速开始">
+  </OBJECT>
+<LI> <OBJECT type="text/sitemap">
   <param name="Name" value="path">
   <param name="Local" value="ch10.html#10-多文件项目与模块">
   </OBJECT>
@@ -636,6 +644,14 @@
   <param name="Local" value="ch03.html#3-词法与基础语法">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
+  <param name="Name" value="TESS_LINK">
+  <param name="Local" value="ch01.html#1-快速开始">
+  </OBJECT>
+<LI> <OBJECT type="text/sitemap">
+  <param name="Name" value="TESS_RUNTIME_ARCHIVE">
+  <param name="Local" value="ch01.html#1-快速开始">
+  </OBJECT>
+<LI> <OBJECT type="text/sitemap">
   <param name="Name" value="tessc">
   <param name="Local" value="index.html">
   </OBJECT>
@@ -650,6 +666,10 @@
 <LI> <OBJECT type="text/sitemap">
   <param name="Name" value="to">
   <param name="Local" value="ch10.html#10-多文件项目与模块">
+  </OBJECT>
+<LI> <OBJECT type="text/sitemap">
+  <param name="Name" value="true">
+  <param name="Local" value="ch04.html#4-类型系统">
   </OBJECT>
 <LI> <OBJECT type="text/sitemap">
   <param name="Name" value="UInt8">
@@ -694,6 +714,10 @@
 <LI> <OBJECT type="text/sitemap">
   <param name="Name" value="独立插件库构建（v0.6.7 / v0.6.22）">
   <param name="Local" value="ch12.html#独立插件库构建v067--v0622">
+  </OBJECT>
+<LI> <OBJECT type="text/sitemap">
+  <param name="Name" value="跨 OS 消费 `.tlb`：`ignore-os`（v0.6.28）">
+  <param name="Local" value="ch12.html#跨-os-消费-tlbignore-osv0628">
   </OBJECT>
 </UL>
 </BODY></HTML>
